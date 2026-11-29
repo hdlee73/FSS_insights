@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Menu
@@ -154,6 +155,7 @@ private const val SCREEN_RISK = 21
 private const val SCREEN_LAWNEWS = 22
 private const val SCREEN_BOARD = 23
 private const val SCREEN_COMMUNITY = 24
+private const val SCREEN_HEATMAP = 25
 
 // 서랍 메뉴에 나오는 모든 화면(순서 = 화면 번호). 오늘의 브리핑·뉴스·시장동향의 번호는 브리핑 화면의 바로가기와 같다.
 // 라벨은 익명 사용 통계의 메뉴 이름으로도 쓰인다.
@@ -182,7 +184,8 @@ private val appScreens = listOf(
     AppScreen("금융사 리스크 대시보드", Icons.Filled.Analytics),
     AppScreen("최근 금융관련 법령개정 소식", Icons.Filled.Description),
     AppScreen("익명게시판", Icons.Filled.Forum),
-    AppScreen("(베타) 커뮤니티 핫이슈(금융관련)", Icons.Filled.LocalFireDepartment)
+    AppScreen("(베타) 커뮤니티 핫이슈(금융관련)", Icons.Filled.LocalFireDepartment),
+    AppScreen("시총·ETF 히트맵", Icons.Filled.GridView)
 )
 
 /** 서랍 메뉴의 묶음. [title]이 없으면 맨 위의 낱개 메뉴, 있으면 접고 펼 수 있는 묶음이다. */
@@ -212,7 +215,7 @@ private val bottomTabs = listOf(
 private class DrawerSection(val title: String?, val ids: List<Int>)
 
 private val drawerSections = listOf(
-    DrawerSection(null, listOf(SCREEN_BRIEFING, SCREEN_NEWS, SCREEN_MARKET)),
+    DrawerSection(null, listOf(SCREEN_BRIEFING, SCREEN_NEWS, SCREEN_MARKET, SCREEN_HEATMAP)),
     DrawerSection(LAW_SECTION, listOf(SCREEN_LAW, SCREEN_LAWNEWS)),
     DrawerSection(null, listOf(SCREEN_CONSUMER)),
     DrawerSection("금융회사 현황 및 검사", listOf(SCREEN_FISIS, SCREEN_SANCTION, SCREEN_FINSIM)),
@@ -354,7 +357,7 @@ fun FinanceNewsRadarApp(
 
     // 웹 내장 화면(WebView)은 세로 스크롤·차트 터치 중 가로로 조금만 밀려도 메뉴가 튀어나오므로,
     // 이 화면들에서는 스와이프로 여는 것을 끈다(좌상단 메뉴 버튼·열린 메뉴 닫기 제스처는 유지).
-    val drawerSwipeEnabled = drawerState.isOpen || screen !in setOf(SCREEN_CONSUMER, SCREEN_FINSIM, SCREEN_CRYPTO, SCREEN_FISIS, SCREEN_RISK, SCREEN_LAWNEWS, SCREEN_BOARD, SCREEN_COMMUNITY)
+    val drawerSwipeEnabled = drawerState.isOpen || screen !in setOf(SCREEN_CONSUMER, SCREEN_FINSIM, SCREEN_CRYPTO, SCREEN_FISIS, SCREEN_RISK, SCREEN_LAWNEWS, SCREEN_BOARD, SCREEN_COMMUNITY, SCREEN_HEATMAP)
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = drawerSwipeEnabled,
@@ -542,6 +545,7 @@ fun FinanceNewsRadarApp(
                     SCREEN_CRYPTO -> WebEmbedScreen("crypto", backEnabled = !drawerState.isOpen)
                     SCREEN_LAWNEWS -> WebEmbedScreen(lawNewsRoute ?: "lawnews", backEnabled = !drawerState.isOpen, onOpenLaw = ::openLaw)
                     SCREEN_COMMUNITY -> WebEmbedScreen("community", backEnabled = !drawerState.isOpen)
+                    SCREEN_HEATMAP -> WebEmbedScreen("heatmap", backEnabled = !drawerState.isOpen)
                     SCREEN_RISK -> WebEmbedScreen("fisis?tool=risk&view=overview", backEnabled = !drawerState.isOpen)
                     SCREEN_BOARD -> WebEmbedScreen("board", backEnabled = !drawerState.isOpen)
                     SCREEN_REGULATORY -> RegulatoryScreen(regulatoryViewModel)

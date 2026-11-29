@@ -474,9 +474,17 @@ class MarketClient(private val context: Context) {
     suspend fun quote(raw: String): Quote = withContext(Dispatchers.IO) {
         val symbol = checkedSymbol(raw)
         when {
-            symbol == "^KS11" || symbol == "^KQ11" ->
-                runCatching { naverQuote("https://m.stock.naver.com/api/index/${if (symbol == "^KS11") "KOSPI" else "KOSDAQ"}/basic") }
-                    .getOrElse { yahooQuote(symbol) }
+            symbol == "^KS11" || symbol == "^KQ11" -> {
+                // 웹 v3.13.2·v3.10.25와 같은 순서: NAVER 실시간(polling, 초 단위) → basic(1분 단위) 두 번 → 직전 NAVER 값 → 야후(20분 지연)
+                val name = if (symbol == "^KS11") "KOSPI" else "KOSDAQ"
+                val basic = "https://m.stock.naver.com/api/index/$name/basic"
+                val q = runCatching { naverQuote("https://polling.finance.naver.com/api/realtime/domestic/index/$name", polling = true) }
+                    .recoverCatching { naverQuote(basic) }
+                    .recoverCatching { naverQuote(basic) }
+                    .map { keepNewest(symbol, it) }
+                    .getOrNull()
+                if (q != null) { lastNaver[symbol] = q; q } else lastNaver[symbol] ?: yahooQuote(symbol)
+            }
             Regex("[A-Z0-9]{6}\\.(KS|KQ)").matches(symbol) ->
                 runCatching { naverQuote("https://m.stock.naver.com/api/stock/${symbol.substring(0, 6)}/basic") }
                     .getOrElse { yahooQuote(symbol) }
@@ -527,8 +535,19 @@ class MarketClient(private val context: Context) {
         return InvestorFlow(res.optString("toDate").ifEmpty { res.optString("fromDate") }, p, f, inst)
     }
 
-    private fun naverQuote(url: String): Quote {
-        val o = JSONObject(get(url))
+    /** 같은 출처에서 직전에 받은 값보다 시세 기준 시각이 과거인 응답(NAVER 서버별 갱신 차)은 버리고 직전 값을 쓴다(웹 keepNewest와 같음). */
+    private val lastNaver = java.util.concurrent.ConcurrentHashMap<String, Quote>()
+
+    private fun keepNewest(symbol: String, q: Quote): Quote {
+        val prev = lastNaver[symbol] ?: return q
+        val behind = prev.timeSeconds - q.timeSeconds
+        return if (q.timeSeconds > 0 && prev.timeSeconds > 0 && behind in 1 until 30 * 60) prev else q
+    }
+
+    private fun naverQuote(url: String, polling: Boolean = false): Quote {
+        val root = JSONObject(get(url))
+        // polling 응답은 { datas: [ {...} ] } 모양
+        val o = if (polling) root.optJSONArray("datas")?.optJSONObject(0) ?: error("가격 없음") else root
         val price = parseNumber(o.getString("closePrice"))
         val direction = o.optJSONObject("compareToPreviousPrice")?.optString("code").orEmpty()
         val change = signedChange(parseNumber(o.getString("compareToPreviousClosePrice")), direction)
