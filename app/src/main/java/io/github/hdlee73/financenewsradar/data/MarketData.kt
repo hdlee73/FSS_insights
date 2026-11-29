@@ -2,6 +2,8 @@ package io.github.hdlee73.financenewsradar.data
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,8 +36,12 @@ data class Quote(val price: Double, val previous: Double?, val timeSeconds: Long
     val changePercent: Double? get() = previous?.takeIf { it > 0 }?.let { (price - it) / it * 100 }
 }
 
-/** 투자자별 순매수(억원). 장중에는 잠정치이며 [bizdate]는 yyyyMMdd. */
-data class InvestorFlow(val bizdate: String, val personal: Double, val foreign: Double, val institutional: Double)
+/** 투자자별 순매수(억원, KRX+NXT 합산). 장중에는 잠정치이며 [bizdate]는 yyyyMMdd. */
+data class InvestorFlow(
+    val bizdate: String, val personal: Double, val foreign: Double, val institutional: Double,
+    /** 합산에서 빠진 거래소 안내(예: "NXT 미반영(KRX만 합산)"). 둘 다 반영됐으면 빈 문자열. */
+    val partial: String = ""
+)
 
 /** 최근 1년 일별 종가와 기간 최고가·최저가. */
 data class PriceHistory(val closes: List<Double>, val high: Double, val low: Double, val dates: List<String> = emptyList())
@@ -468,9 +474,17 @@ class MarketClient(private val context: Context) {
     suspend fun quote(raw: String): Quote = withContext(Dispatchers.IO) {
         val symbol = checkedSymbol(raw)
         when {
-            symbol == "^KS11" || symbol == "^KQ11" ->
-                runCatching { naverQuote("https://m.stock.naver.com/api/index/${if (symbol == "^KS11") "KOSPI" else "KOSDAQ"}/basic") }
-                    .getOrElse { yahooQuote(symbol) }
+            symbol == "^KS11" || symbol == "^KQ11" -> {
+                // 웹 v3.13.2·v3.10.25와 같은 순서: NAVER 실시간(polling, 초 단위) → basic(1분 단위) 두 번 → 직전 NAVER 값 → 야후(20분 지연)
+                val name = if (symbol == "^KS11") "KOSPI" else "KOSDAQ"
+                val basic = "https://m.stock.naver.com/api/index/$name/basic"
+                val q = runCatching { naverQuote("https://polling.finance.naver.com/api/realtime/domestic/index/$name", polling = true) }
+                    .recoverCatching { naverQuote(basic) }
+                    .recoverCatching { naverQuote(basic) }
+                    .map { keepNewest(symbol, it) }
+                    .getOrNull()
+                if (q != null) { lastNaver[symbol] = q; q } else lastNaver[symbol] ?: yahooQuote(symbol)
+            }
             Regex("[A-Z0-9]{6}\\.(KS|KQ)").matches(symbol) ->
                 runCatching { naverQuote("https://m.stock.naver.com/api/stock/${symbol.substring(0, 6)}/basic") }
                     .getOrElse { yahooQuote(symbol) }
@@ -478,21 +492,62 @@ class MarketClient(private val context: Context) {
         }
     }
 
-    /** 코스피(^KS11)·코스닥(^KQ11) 투자자별 순매수 금액(억원, NAVER). */
+    /**
+     * 코스피(^KS11)·코스닥(^KQ11) 투자자별 순매수 금액(억원) = KRX + NXT 합산(NAVER 증권 '투자자 동향' 자료).
+     * 한쪽만 읽히거나 날짜가 다르면 같은 날짜 값만 합치고 [InvestorFlow.partial]에 빠진 쪽을 적는다. 둘 다 실패하면 예외.
+     */
     suspend fun investors(raw: String): InvestorFlow = withContext(Dispatchers.IO) {
         val symbol = checkedSymbol(raw)
         require(symbol == "^KS11" || symbol == "^KQ11") { "투자자별 매매동향은 코스피·코스닥만 제공" }
-        val o = JSONObject(get("https://m.stock.naver.com/api/index/${if (symbol == "^KS11") "KOSPI" else "KOSDAQ"}/trend"))
+        val market = if (symbol == "^KS11") "KOSPI" else "KOSDAQ"
+        val results = coroutineScope {
+            listOf("KRX", "NXT").map { ex -> ex to async { runCatching { exchangeFlow(market, ex) } } }.map { (ex, d) -> ex to d.await() }
+        }
+        val ok = results.mapNotNull { (ex, r) -> r.getOrNull()?.let { ex to it } }
+        if (ok.isEmpty()) throw results.firstNotNullOfOrNull { it.second.exceptionOrNull() } ?: IllegalStateException("투자자 동향 조회 실패")
+        val date = ok.maxOf { it.second.bizdate }
+        val used = ok.filter { it.second.bizdate == date }
+        val missing = listOf("KRX", "NXT").filter { n -> used.none { it.first == n } }
         InvestorFlow(
-            o.optString("bizdate"),
-            parseNumber(o.getString("personalValue")),
-            parseNumber(o.getString("foreignValue")),
-            parseNumber(o.getString("institutionalValue"))
+            date,
+            used.sumOf { it.second.personal },
+            used.sumOf { it.second.foreign },
+            used.sumOf { it.second.institutional },
+            if (missing.isEmpty()) "" else "${missing.joinToString("·")} 미반영(${used.joinToString("+") { it.first }}만 합산)"
         )
     }
 
-    private fun naverQuote(url: String): Quote {
-        val o = JSONObject(get(url))
+    /** 한 거래소(KRX 또는 NXT)의 시장별 투자자 순매수(억원). 한 번 실패하면 한 번 더 읽는다. */
+    private fun exchangeFlow(market: String, exchange: String): InvestorFlow {
+        val url = "https://m.stock.naver.com/front-api/market/investorTrend?marketType=$market&tradeType=$exchange&periodType=DAILY"
+        val o = try { JSONObject(get(url)) } catch (e: Exception) { Thread.sleep(1_500); JSONObject(get(url)) }
+        val res = o.optJSONObject("result")
+        if (!o.optBoolean("isSuccess", true) || res == null) error("투자자 동향 응답 오류")
+        val items = res.optJSONArray("items") ?: error("투자자 동향 응답 오류")
+        val v = mutableMapOf<String, Double>()
+        for (i in 0 until items.length()) {
+            val it = items.getJSONObject(i)
+            val n = it.optDouble("netBuyAmount", Double.NaN)
+            if (n.isFinite()) v[it.optString("investorType")] = n / 1e8 // 원 → 억원
+        }
+        val p = v["individual"]; val f = v["foreigner"]; val inst = v["organization"]
+        if (p == null || f == null || inst == null) error("투자자 동향 값 없음")
+        return InvestorFlow(res.optString("toDate").ifEmpty { res.optString("fromDate") }, p, f, inst)
+    }
+
+    /** 같은 출처에서 직전에 받은 값보다 시세 기준 시각이 과거인 응답(NAVER 서버별 갱신 차)은 버리고 직전 값을 쓴다(웹 keepNewest와 같음). */
+    private val lastNaver = java.util.concurrent.ConcurrentHashMap<String, Quote>()
+
+    private fun keepNewest(symbol: String, q: Quote): Quote {
+        val prev = lastNaver[symbol] ?: return q
+        val behind = prev.timeSeconds - q.timeSeconds
+        return if (q.timeSeconds > 0 && prev.timeSeconds > 0 && behind in 1 until 30 * 60) prev else q
+    }
+
+    private fun naverQuote(url: String, polling: Boolean = false): Quote {
+        val root = JSONObject(get(url))
+        // polling 응답은 { datas: [ {...} ] } 모양
+        val o = if (polling) root.optJSONArray("datas")?.optJSONObject(0) ?: error("가격 없음") else root
         val price = parseNumber(o.getString("closePrice"))
         val direction = o.optJSONObject("compareToPreviousPrice")?.optString("code").orEmpty()
         val change = signedChange(parseNumber(o.getString("compareToPreviousClosePrice")), direction)
@@ -518,7 +573,9 @@ class MarketClient(private val context: Context) {
     }
 
     private fun yahooQuote(symbol: String): Quote {
-        val chart = yahooChart(symbol, "5d")
+        // 선물(=F)은 일봉에 진행 중인 오늘 봉이 비어 와서 전일 종가를 이틀 전 종가로 잘못 잡는다. 5분봉 응답은 직전 거래일 정산가(previousClose)를 함께 주므로 그것을 쓴다.
+        val future = symbol.endsWith("=F")
+        val chart = yahooChart(symbol, "5d", if (future) "5m" else "1d")
         val meta = chart.getJSONObject("meta")
         val price = meta.getDouble("regularMarketPrice")
         if (!price.isFinite() || price <= 0) error("유효한 가격 없음")
@@ -527,11 +584,13 @@ class MarketClient(private val context: Context) {
         var previous = if (symbol.startsWith("^") || symbol.endsWith("=X")) Double.NaN else meta.optDouble("previousClose", Double.NaN)
         if (!previous.isFinite()) {
             val zone = ZoneId.of(meta.optString("exchangeTimezoneName", "America/New_York"))
-            val latest = java.time.Instant.ofEpochSecond(marketTime).atZone(zone).toLocalDate()
+            // 선물은 미국 동부 18:00(한국 08:00)에 새 거래일이 시작하므로 그 기준으로 "전 거래일"을 가린다.
+            val shift = if (future) 6 * 3600L else 0L
+            val latest = java.time.Instant.ofEpochSecond(marketTime + shift).atZone(zone).toLocalDate()
             val timestamps = chart.optJSONArray("timestamp")
             val closes = chart.getJSONObject("indicators").getJSONArray("quote").getJSONObject(0).getJSONArray("close")
             for (i in 0 until (timestamps?.length() ?: 0)) {
-                val day = java.time.Instant.ofEpochSecond(timestamps!!.getLong(i)).atZone(zone).toLocalDate()
+                val day = java.time.Instant.ofEpochSecond(timestamps!!.getLong(i) + shift).atZone(zone).toLocalDate()
                 val close = closes.optDouble(i, Double.NaN)
                 if (day.isBefore(latest) && close.isFinite() && close > 0) previous = close
             }

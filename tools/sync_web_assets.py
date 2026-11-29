@@ -14,7 +14,7 @@ import os, re, shutil, sys
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "../fss-insights-web")
 DST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "src", "main", "assets", "web")
 DST = os.path.abspath(DST)
-ENTRY = ["js/screens/consumer.js", "js/screens/crypto.js", "js/screens/finsim.js", "js/screens/fisis.js", "js/screens/lawnews.js", "js/screens/lawdoc.js", "js/screens/board.js", "js/screens/community.js"]
+ENTRY = ["js/screens/consumer.js", "js/screens/crypto.js", "js/screens/finsim.js", "js/screens/fisis.js", "js/screens/lawnews.js", "js/screens/lawdoc.js", "js/screens/board.js", "js/screens/community.js", "js/lib/heatmap.js", "js/lib/heatmap-etf.js"]
 
 def closure():
     seen, todo = set(), list(ENTRY)
@@ -78,6 +78,11 @@ for f in files + data + ["css/app.css", "icons/icon-192.png"]:
         open(out, "w", encoding="utf-8").write(patch_crypto(open(os.path.join(SRC, f), encoding="utf-8").read()))
     else:
         shutil.copyfile(os.path.join(SRC, f), out)
+# 앱 전용 화면(tools/app_screens)을 복사한다.
+APP_SCREENS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_screens")
+for f in sorted(os.listdir(APP_SCREENS)):
+    os.makedirs(os.path.join(DST, "js", "screens"), exist_ok=True)
+    shutil.copyfile(os.path.join(APP_SCREENS, f), os.path.join(DST, "js", "screens", f))
 if saved is not None:
     os.makedirs(os.path.dirname(keep), exist_ok=True)
     open(keep, "w", encoding="utf-8").write(saved)

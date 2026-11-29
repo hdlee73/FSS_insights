@@ -1,5 +1,5 @@
 // 공개 시세 조회(키 없음): 국내 종목·지수는 NAVER, 해외·환율·원자재는 Yahoo Finance. 서버의 /fetch 중계를 거친다.
-import { api, cached, fetchSite, store } from "../core.js";
+import { api, cached, fetchSite, forget, store } from "../core.js";
 
 const NAVER_REF = "https://m.stock.naver.com/";
 const KR = /^[A-Z0-9]{6}\.(KS|KQ)$/;
@@ -46,8 +46,9 @@ async function yahooChart(sym, range, interval = "1d", bust = bustOn(sym)) {
   throw last || new Error("시세 연결 실패");
 }
 
-async function naverQuote(url) {
-  const o = await json(url);
+async function naverQuote(url, polling = false) {
+  let o = await json(url);
+  if (polling) o = o?.datas?.[0] || {}; // polling 응답은 { datas: [ {...} ] } 모양
   const price = num(o.closePrice);
   const code = o.compareToPreviousPrice?.code || "";
   let change = num(o.compareToPreviousClosePrice);
@@ -60,13 +61,16 @@ async function naverQuote(url) {
 }
 
 async function yahooQuote(sym) {
-  let chart = await yahooChart(sym, "5d");
+  // 선물(=F)은 일봉에 진행 중인 오늘 봉이 비어 와서 전일 종가를 엉뚱하게(이틀 전 종가로) 잡는다. 5분봉 응답은 직전 거래일 정산가(previousClose)를 함께 주므로 그것을 쓴다.
+  const fut = sym.endsWith("=F");
+  const iv = fut ? "5m" : "1d";
+  let chart = await yahooChart(sym, "5d", iv);
   // 기준 시각이 너무 오래됐으면 한 번 더, 저장소를 건너뛰고 받아 본다(장이 닫힌 종목에서 반복하지 않도록 1분에 한 번만).
   const at0 = (chart.meta?.regularMarketTime || 0) * 1000;
   if (at0 && Date.now() - at0 > STALE_MS && !bustOn(sym) && Date.now() - (bustTried.get(sym) || 0) > 60_000) {
     bustTried.set(sym, Date.now());
     try {
-      const fresh = await yahooChart(sym, "5d", "1d", true);
+      const fresh = await yahooChart(sym, "5d", iv, true);
       if ((fresh.meta?.regularMarketTime || 0) * 1000 > at0 + 60_000) {
         chart = fresh;
         bustUntil.set(sym, Date.now() + 5 * 60_000);
@@ -83,15 +87,26 @@ async function yahooQuote(sym) {
     // 지수·환율은 일봉에서 전일 종가를 찾는다(5일 전 기준이 되지 않도록).
     const tz = meta.exchangeTimezoneName || "America/New_York";
     const day = (t) => new Date(t * 1000).toLocaleDateString("en-CA", { timeZone: tz });
-    const latest = day(meta.regularMarketTime || 0);
+    // 선물은 미국 동부 18:00(한국 08:00)에 새 거래일이 시작하므로 그 기준으로 "전 거래일"을 가린다.
+    const shift = fut ? 6 * 3600 : 0;
+    const latest = day((meta.regularMarketTime || 0) + shift);
     const ts = chart.timestamp || [];
     const closes = chart.indicators?.quote?.[0]?.close || [];
     ts.forEach((t, i) => {
-      if (day(t) < latest && closes[i] > 0) previous = closes[i];
+      if (day(t + shift) < latest && closes[i] > 0) previous = closes[i];
     });
   }
   return { price, previous: Number.isFinite(previous) ? previous : null, market: meta.exchangeName || "", time: "", at: (meta.regularMarketTime || 0) * 1000, source: "Yahoo Finance" };
 }
+
+/** 증시동향 현재가 갱신 주기(초) 선택지와 기본값. 사용자가 고른 값은 이 브라우저에 저장한다. */
+export const POLL_CHOICES = [3, 5, 10];
+export const POLL_DEFAULT = 5;
+export function pollSec() {
+  const v = Number(store.get("market.pollSec", POLL_DEFAULT));
+  return POLL_CHOICES.includes(v) ? v : POLL_DEFAULT;
+}
+export const savePollSec = (v) => store.set("market.pollSec", POLL_CHOICES.includes(v) ? v : POLL_DEFAULT);
 
 /** 현재가 재사용 시간(서버 캐시도 3초라 이보다 짧게 두어도 더 새로워지지 않는다). */
 const QUOTE_TTL = 3_000;
@@ -101,13 +116,46 @@ export const STALE_MS = 20 * 60_000;
 /** 현재가와 전일 종가. at=시세 기준 시각(ms), source=출처. */
 export function quote(raw) {
   const sym = checked(raw);
-  return cached("q:" + sym, QUOTE_TTL, async () => {
-    if (sym === "^KS11" || sym === "^KQ11") {
-      return naverQuote(`https://m.stock.naver.com/api/index/${sym === "^KS11" ? "KOSPI" : "KOSDAQ"}/basic`).catch(() => yahooQuote(sym));
-    }
-    if (KR.test(sym)) return naverQuote(`https://m.stock.naver.com/api/stock/${sym.slice(0, 6)}/basic`).catch(() => yahooQuote(sym));
-    return yahooQuote(sym);
-  });
+  return cached("q:" + sym, QUOTE_TTL, async () => keepNewest(sym, await rawQuote(sym)));
+}
+
+function rawQuote(sym) {
+  if (sym === "^KS11" || sym === "^KQ11") {
+    // 야후의 코스피·코스닥은 약 20분 늦은 값이라, NAVER가 한 번 실패해도 바로 야후로 바꾸지 않는다: 한 번 더 시도하고,
+    // 그래도 안 되면 직전에 받은 NAVER 값을 그대로 둔다(‘지연’은 시각으로 정직하게 표시). NAVER 값이 한 번도 없을 때만 야후를 쓴다.
+    const name = sym === "^KS11" ? "KOSPI" : "KOSDAQ";
+    const url = `https://m.stock.naver.com/api/index/${name}/basic`;
+    // basic 은 1분 단위로만 갱신되므로, 초 단위로 갱신되는 NAVER 실시간(polling) 주소를 먼저 쓰고 안 되면 basic 으로 되돌아간다.
+    const live = () => naverQuote(`https://polling.finance.naver.com/api/realtime/domestic/index/${name}`, true);
+    return live().catch(() => naverQuote(url)).catch(() => naverQuote(url)).catch((e) => {
+      const prev = newest.get(sym);
+      if (prev && prev.source === "NAVER") return prev;
+      return yahooQuote(sym);
+    });
+  }
+  if (KR.test(sym)) return naverQuote(`https://m.stock.naver.com/api/stock/${sym.slice(0, 6)}/basic`).catch(() => yahooQuote(sym));
+  return yahooQuote(sym);
+}
+
+/**
+ * NAVER는 서버마다 갱신 시점이 달라, 같은 주소를 연달아 읽어도 새 분(11:38)과 옛 분(11:37) 값이 번갈아 올 때가 있다.
+ * 같은 출처에서 직전에 받은 값보다 시세 기준 시각이 과거인 응답은 버리고 직전 값을 그대로 쓴다(숫자가 뒤로 튀는 것을 막는다).
+ * 시각 차가 30분을 넘으면(출처 교체·거래일 변경 등) 새 응답을 그대로 받아들인다.
+ */
+const newest = new Map();
+function keepNewest(sym, q) {
+  const prev = newest.get(sym);
+  if (prev && q.at > 0 && prev.at > 0 && prev.source === q.source && q.at < prev.at && prev.at - q.at < 30 * 60_000) return prev;
+  newest.set(sym, q);
+  return q;
+}
+
+/** 시세 기준 시각을 화면에 보일 글자로(오늘이면 HH:MM, 아니면 M/D HH:MM). 시각이 없으면 빈 글자. */
+export function quoteTimeText(q) {
+  if (!q?.at) return "";
+  const d = new Date(q.at);
+  const hm = d.toLocaleTimeString("ko-KR", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
 export const changeOf = (q) => (q?.previous > 0 ? q.price - q.previous : null);
@@ -299,26 +347,80 @@ export function intraday(raw, fallbackPrevious, price) {
   });
 }
 
-/** 코스피·코스닥 투자자별 순매수(억원). 한 번 실패하면 잠시 뒤 한 번 더 읽고, 그래도 안 되면 마지막으로 읽은 값(같은 날 것)을 쓴다. */
+/**
+ * 코스피·코스닥 투자자별 순매수(억원) = KRX + NXT 합산.
+ * NAVER 모바일 '투자자 동향'(KRX/NXT 탭)과 같은 자료(front-api/market/investorTrend)를 시장(marketType)·거래소(tradeType)별로 읽어 더한다.
+ * 한쪽만 읽히거나 날짜가 다르면(개장 직후 KRX는 아직 전일 값 등) 같은 날짜 값만 합치고 `partial`에 빠진 쪽을 적는다.
+ * 한 번 실패하면 잠시 뒤 한 번 더 읽고, 그래도 안 되면 마지막으로 읽은 값(같은 날 것)을 쓴다.
+ */
 const lastInv = new Map();
+const lastFlow = new Map(); // "시장:거래소" → { v, at }: 거래소별로 마지막에 정상으로 읽은 값(한쪽이 가끔 응답하지 않을 때 대신 쓴다)
+const FLOW_KEEP_MS = 6 * 3600_000;
+const FLOW_TIMEOUT_MS = 6000; // NAVER가 가끔 응답하지 않고 끊기므로 오래 기다리지 않고 바로 다시 읽는다
+const INV_KEYS = { individual: "personal", foreigner: "foreign", organization: "institutional" };
+
+/** promise 를 ms 안에 못 받으면 오류로 끝낸다(요청 자체는 뒤에서 마저 끝난다). */
+function within(promise, ms) {
+  let t;
+  const timeout = new Promise((_, reject) => (t = setTimeout(() => reject(new Error("시간 초과")), ms)));
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
+}
+
+async function exchangeFlow(market, exchange) {
+  const url = `https://m.stock.naver.com/front-api/market/investorTrend?marketType=${market}&tradeType=${exchange}&periodType=DAILY`;
+  let o;
+  try {
+    o = await within(json(url), FLOW_TIMEOUT_MS);
+  } catch {
+    await new Promise((r) => setTimeout(r, 1000));
+    o = await within(json(url, true), FLOW_TIMEOUT_MS);
+  }
+  const res = o && o.result;
+  if (!o || o.isSuccess === false || !res || !Array.isArray(res.items)) throw new Error("투자자 동향 응답 오류");
+  const v = { date: String(res.toDate || res.fromDate || ""), personal: NaN, foreign: NaN, institutional: NaN };
+  for (const it of res.items) {
+    const k = INV_KEYS[it.investorType];
+    const n = Number(it.netBuyAmount);
+    if (k && Number.isFinite(n)) v[k] = n / 1e8; // 원 → 억원
+  }
+  if (![v.personal, v.foreign, v.institutional].every(Number.isFinite)) throw new Error("투자자 동향 값 없음");
+  return v;
+}
+
+/** 거래소 한 쪽을 읽는다. 실패하면 같은 거래소의 직전 정상값(6시간 이내)을 쓰고 읽은 시각(at)을 함께 돌려준다. */
+async function flowOrLast(market, exchange) {
+  const key = market + ":" + exchange;
+  try {
+    const v = await exchangeFlow(market, exchange);
+    lastFlow.set(key, { v, at: Date.now() });
+    return { v, at: 0 };
+  } catch (e) {
+    const old = lastFlow.get(key);
+    if (old && Date.now() - old.at < FLOW_KEEP_MS) return { v: old.v, at: old.at };
+    throw e;
+  }
+}
+
 export function investors(sym) {
   return cached("inv:" + sym, 30_000, async () => {
-    const url = `https://m.stock.naver.com/api/index/${sym === "^KS11" ? "KOSPI" : "KOSDAQ"}/trend`;
-    let o;
-    try {
-      try {
-        o = await json(url);
-      } catch {
-        await new Promise((r) => setTimeout(r, 1500));
-        o = await json(url, true);
-      }
-    } catch (e) {
+    const market = sym === "^KS11" ? "KOSPI" : "KOSDAQ";
+    const [krx, nxt] = await Promise.allSettled([flowOrLast(market, "KRX"), flowOrLast(market, "NXT")]);
+    const parts = [["KRX", krx], ["NXT", nxt]].filter(([, r]) => r.status === "fulfilled").map(([name, r]) => [name, r.value.v, r.value.at]);
+    if (!parts.length) {
       const prev = lastInv.get(sym);
       if (prev) return prev;
-      throw e;
+      throw krx.reason || nxt.reason || new Error("투자자 동향 조회 실패");
     }
-    const v = { bizdate: o.bizdate || "", personal: num(o.personalValue), foreign: num(o.foreignValue), institutional: num(o.institutionalValue) };
+    const date = parts.map(([, p]) => p.date).sort().pop(); // 가장 최근 날짜의 값만 합친다
+    const used = parts.filter(([, p]) => p.date === date);
+    const sum = (k) => used.reduce((t, [, p]) => t + p[k], 0);
+    const missing = ["KRX", "NXT"].filter((n) => !used.some(([name]) => name === n));
+    // 이번에 못 읽어 직전 값을 쓴 쪽은 그 값을 읽은 시각을 알린다(예: "NXT 10:41 기준 값 사용").
+    const old = used.filter(([, , at]) => at).map(([n, , at]) => `${n} ${new Date(at).toTimeString().slice(0, 5)} 기준 값 사용`);
+    const v = { bizdate: date, personal: sum("personal"), foreign: sum("foreign"), institutional: sum("institutional"), sources: used.map(([n]) => n), partial: missing.length ? missing.join("·") + " 미반영(" + used.map(([n]) => n).join("+") + "만 합산)" : "", note: old.join(" · ") };
     lastInv.set(sym, v);
+    // 한쪽을 못 읽었거나 직전 값을 썼으면 30초를 기다리지 않고 곧(5초 뒤) 다시 읽는다.
+    if (v.partial || v.note) setTimeout(() => forget("inv:" + sym), 5000);
     return v;
   });
 }

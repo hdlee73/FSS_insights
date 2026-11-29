@@ -449,13 +449,13 @@ internal fun priceText(item: Instrument, value: Double): String = when {
 
 private fun changeDigits(item: Instrument) = if (item.isIndex || item.currency == "USD" || item.type == Instrument.TYPE_FX) 2 else 0
 
-private val StampFormat = DateTimeFormatter.ofPattern("M. d. HH:mm", Locale.KOREA).withZone(ZoneId.of("Asia/Seoul"))
+private val StampFormat = DateTimeFormatter.ofPattern("M. d. HH:mm:ss", Locale.KOREA).withZone(ZoneId.of("Asia/Seoul"))
 
 private fun stamp(quote: Quote?): String = when {
     quote == null -> "시세 연결 중"
     quote.timeSeconds == 0L -> "기준시각 없음"
     else -> StampFormat.format(Instant.ofEpochSecond(quote.timeSeconds)) + " 기준" + when {
-        quote.market == "OPEN" -> " · 장중 · 10초 갱신"
+        quote.market == "OPEN" -> " · 장중 · 5초 갱신"
         quote.market == "CLOSE" -> " · 장마감"
         System.currentTimeMillis() / 1000 - quote.timeSeconds > 300 -> " · 지연/장마감"
         else -> " · 최근 시세"
@@ -645,7 +645,7 @@ private fun IndexPanel(state: MarketUiState) {
 @Composable
 internal fun InvestorRow(flow: InvestorFlow?) {
     HorizontalDivider(Modifier.padding(top = 6.dp, bottom = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
-    Text("투자자별 순매수(억원)", style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary, maxLines = 1)
+    Text("투자자별 순매수(억원·KRX+NXT 합산)" + (flow?.partial?.takeIf { it.isNotEmpty() }?.let { " ※$it" } ?: ""), style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     Row(Modifier.fillMaxWidth()) {
         listOf("개인" to flow?.personal, "외국인" to flow?.foreign, "기관계" to flow?.institutional).forEach { (label, value) ->
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
