@@ -62,6 +62,7 @@ internal fun parseFundAum(text: String): FundAumDataset {
 /** fund-aum.json을 받아 기기에 보관한다. 6시간 안에 받은 것이 있으면 다시 받지 않는다. */
 class FundAumRepository(private val context: Context) {
     private val file get() = File(context.filesDir, "fund-aum.json")
+    private val attemptMark get() = File(context.filesDir, "fund-aum.attempt")
 
     /** 마지막 [load]에서 직접 받기·서버 올리기가 어떻게 됐는지 한 줄(화면에 보여 원인을 알 수 있게 한다). 문제가 없었으면 null. */
     @Volatile var lastNote: String? = null
@@ -79,7 +80,14 @@ class FundAumRepository(private val context: Context) {
      */
     suspend fun load(force: Boolean = false): FundAumDataset = withContext(Dispatchers.IO) {
         val fresh = file.exists() && System.currentTimeMillis() - file.lastModified() < REFRESH_MS
-        if (!force && fresh) runCatching { return@withContext parseFundAum(file.readText()) }
+        // 보관본이 6시간 안이어도 자료 자체가 30시간 넘게 묵었으면(수집 서버가 막힌 동안 받아 둔 옛 자료) 다시 받아 본다.
+        // 다만 직접 받기가 막힌 망에서 화면을 열 때마다 기다리지 않도록 마지막 시도 후 30분은 쉰다.
+        if (!force && fresh) {
+            val cachedData = runCatching { parseFundAum(file.readText()) }.getOrNull()
+            val recentlyTried = System.currentTimeMillis() - attemptMark.lastModified() < RETRY_MS
+            if (cachedData != null && (!isStale(cachedData.generatedAt) || recentlyTried)) return@withContext cachedData
+        }
+        attemptMark.writeText(System.currentTimeMillis().toString())
         var text: String? = newest(runCatching { download(DATA_URL) }.getOrNull(), runCatching { downloadShared() }.getOrNull())
         var data: FundAumDataset? = text?.let { runCatching { parseFundAum(it) }.getOrNull() }
         if (data == null || isStale(data.generatedAt)) {
@@ -177,5 +185,6 @@ class FundAumRepository(private val context: Context) {
 
         const val DATA_URL = "https://raw.githubusercontent.com/hdlee73/FSS_insights/fund-data/fund-aum.json"
         private const val REFRESH_MS = 6L * 60 * 60 * 1000
+        private const val RETRY_MS = 30L * 60 * 1000
     }
 }
