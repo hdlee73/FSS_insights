@@ -63,6 +63,10 @@ internal fun parseFundAum(text: String): FundAumDataset {
 class FundAumRepository(private val context: Context) {
     private val file get() = File(context.filesDir, "fund-aum.json")
 
+    /** 마지막 [load]에서 직접 받기·서버 올리기가 어떻게 됐는지 한 줄(화면에 보여 원인을 알 수 있게 한다). 문제가 없었으면 null. */
+    @Volatile var lastNote: String? = null
+        private set
+
     suspend fun cached(): FundAumDataset? = withContext(Dispatchers.IO) {
         runCatching { if (file.exists()) parseFundAum(file.readText()) else null }.getOrNull()
     }
@@ -79,17 +83,26 @@ class FundAumRepository(private val context: Context) {
         var text: String? = newest(runCatching { download(DATA_URL) }.getOrNull(), runCatching { downloadShared() }.getOrNull())
         var data: FundAumDataset? = text?.let { runCatching { parseFundAum(it) }.getOrNull() }
         if (data == null || isStale(data.generatedAt)) {
-            val direct = runCatching { FreeSisDirect.build(FreeSisDirect.networkPost()) }.getOrNull()
+            val built = runCatching { FreeSisDirect.build(FreeSisDirect.networkPost()) }
+            val direct = built.getOrNull()
             val directData = direct?.let { runCatching { parseFundAum(it) }.getOrNull() }
             if (directData != null) {
                 text = direct
                 data = directData
-                runCatching { uploadShared(direct) } // 실패해도 이 기기 화면에는 영향 없다
+                val up = runCatching { uploadShared(direct) } // 실패해도 이 기기 화면에는 영향 없다
+                lastNote = when {
+                    up.isFailure -> "기기에서는 받았지만 서버에 올리지 못했습니다(${up.exceptionOrNull()?.message ?: "연결 오류"})."
+                    up.getOrNull() == null -> "서버 주소가 설정되지 않아 서버에 올리지 않았습니다."
+                    up.getOrNull() !in 200..299 -> "기기에서는 받았지만 서버가 올리기를 거절했습니다(응답 ${up.getOrNull()})."
+                    else -> null
+                }
+            } else {
+                lastNote = "이 기기에서 금융투자협회(FreeSIS)에 직접 접속하지 못했습니다(${built.exceptionOrNull()?.message ?: "자료 오류"})."
             }
         }
         if (data == null || text == null) {
             if (file.exists()) {
-                file.setLastModified(System.currentTimeMillis()) // 6시간 동안은 다시 시도하지 않는다
+                file.setLastModified(System.currentTimeMillis()) // 6시간 동안은 다시 시도하지 않는다(화면 '다시 시도'는 force)
                 return@withContext parseFundAum(file.readText())
             }
             throw IllegalStateException("펀드 순자산 자료를 받지 못했습니다. 인터넷 연결을 확인해 주세요.")
@@ -105,8 +118,8 @@ class FundAumRepository(private val context: Context) {
     }
 
     /** 기기에서 직접 받은 자료를 서버에 올린다. 서버가 검증(회사 수·합계·기준일)해 받는다. */
-    private fun uploadShared(body: String) {
-        if (!NewsProxy.isConfigured) return
+    private fun uploadShared(body: String): Int? {
+        if (!NewsProxy.isConfigured) return null
         val c = URI(NewsProxy.url.trimEnd('/') + "/funds/aum").toURL().openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 10_000
@@ -116,7 +129,7 @@ class FundAumRepository(private val context: Context) {
             c.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             c.setRequestProperty("X-App-Token", NewsProxy.token)
             c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            c.responseCode // 응답을 읽어 요청을 끝낸다(결과는 쓰지 않는다)
+            return c.responseCode
         } finally {
             c.disconnect()
         }

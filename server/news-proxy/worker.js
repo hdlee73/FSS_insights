@@ -19,6 +19,7 @@ import { cacheControl, shared, snapOf, toResponse } from "./cache-lib.js";
 import { company as dartCompany, corpCount, filings as dartFilings, finance as dartFinance, holders as dartHolders, redact as dartRedact, searchCorps, webSearchCorps, withDartClass } from "./dart-lib.js";
 import { heatmap } from "./heatmap-lib.js";
 import { handleFunds } from "./fund-lib.js";
+import { handleKofia } from "./kofia-lib.js";
 import { corsPreflight, proxyFetch, webAccess, withCors } from "./web-lib.js";
 import { CLOSED, FISIS_SECTORS, buildMetrics, fetchTable, fisisFetch, num, rowsOf, specListNos, statementOf } from "./fisis-lib.js";
 
@@ -130,6 +131,14 @@ async function route(request, url, env, ctx, fromWeb) {
         return await handleFunds(request, env, fromWeb);
       } catch (e) {
         return fail(502, "펀드 자료 오류");
+      }
+    }
+    // 자본시장 통계(금투협) 공유(kofia-lib.js): 앱이 한국 망에서 받은 자료를 올리고, 웹이 읽는다.
+    if (url.pathname === "/kofia/stats" && (request.method === "GET" || request.method === "POST")) {
+      try {
+        return await handleKofia(request, env, fromWeb);
+      } catch (e) {
+        return fail(502, "자본시장 통계 자료 오류");
       }
     }
     if (url.pathname === "/heatmap" && request.method === "GET") {
