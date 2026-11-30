@@ -54,7 +54,7 @@ export function validateUpload(obj, current) {
     companies.push({ n, pub, pri });
   }
   if (total <= 0) return bad(400, "합계가 0입니다.");
-  const generatedAt = /^\d{4}-\d{2}-\d{2}T[\d:.+Z-]{6,12}$/.test(String(obj.generatedAt || "")) ? String(obj.generatedAt) : new Date().toISOString();
+  const generatedAt = /^\d{4}-\d{2}-\d{2}T[\d:.+Z-]{6,20}$/.test(String(obj.generatedAt || "")) ? String(obj.generatedAt) : new Date().toISOString();
   const recent = String(asOf.recent);
   if (current) {
     if (recent < current.recent) return bad(409, "저장된 자료보다 기준일이 이전입니다.");

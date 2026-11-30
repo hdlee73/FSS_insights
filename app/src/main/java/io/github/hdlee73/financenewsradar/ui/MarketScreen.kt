@@ -295,7 +295,11 @@ class MarketViewModel(application: Application) : AndroidViewModel(application) 
         kofiaLoadedAt = System.currentTimeMillis()
         _state.update { it.copy(kofiaLoading = true) }
         runCatching { kofiaApi.load() }
-            .onSuccess { groups -> _state.update { it.copy(kofia = groups, kofiaLoading = false, kofiaFailed = false) } }
+            .onSuccess { groups ->
+                _state.update { it.copy(kofia = groups, kofiaLoading = false, kofiaFailed = false) }
+                // 웹이 읽도록 서버에 올린다(실패해도 화면에는 영향 없음).
+                viewModelScope.launch { runCatching { kofiaApi.upload(groups) } }
+            }
             .onFailure { kofiaLoadedAt = 0L; _state.update { it.copy(kofiaLoading = false, kofiaFailed = true) } }
     }
 
