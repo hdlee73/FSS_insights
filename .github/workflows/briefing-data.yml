@@ -1,0 +1,64 @@
+name: Briefing data
+
+# AI 시황 요약을 하루 두 번 만들어 briefing-data 브랜치에 briefing.json으로 올린다.
+#  - 07:00 KST 아침판(전일 한국+미국 마감), 13:00 KST 장중판(국내 증시만)
+# 웹·앱은 이 파일을 raw.githubusercontent.com에서 읽는다. 필요한 시크릿: ANTHROPIC_API_KEY (없으면 건너뜀).
+# 스케줄은 기본 브랜치(main)에서만 돈다. 병합 후 첫 자료는 Actions → Briefing data → Run workflow 로 만든다.
+on:
+  schedule:
+    - cron: "5 22 * * *"   # KST 07:05 (아침판)
+    - cron: "5 4 * * *"    # KST 13:05 (장중판)
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: "morning 또는 noon (비우면 현재 시각으로 판단)"
+        required: false
+  pull_request:
+    paths:
+      - "server/briefing-data/**"
+      - ".github/workflows/briefing-data.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: briefing-data
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Fetch previous data
+        run: |
+          mkdir -p /tmp/prev
+          if git ls-remote --exit-code --heads origin briefing-data >/dev/null 2>&1; then
+            git fetch --depth=1 origin briefing-data
+            git archive FETCH_HEAD | tar -x -C /tmp/prev
+          fi
+      - name: Generate
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          ed="${{ github.event.inputs.edition }}"
+          if [ -z "$ed" ] && [ "${{ github.event.schedule }}" = "5 22 * * *" ]; then ed=morning; fi
+          if [ -z "$ed" ] && [ "${{ github.event.schedule }}" = "5 4 * * *" ]; then ed=noon; fi
+          node server/briefing-data/build_briefing.mjs out /tmp/prev "$ed"
+      - name: Publish to briefing-data branch
+        if: github.event_name != 'pull_request' && hashFiles('out/briefing.json') != ''
+        run: |
+          set -e
+          git config user.name "briefing-data-bot"
+          git config user.email "noreply@github.com"
+          rm -rf /tmp/pub && mkdir /tmp/pub && cp -r out/* /tmp/pub/
+          git checkout --orphan briefing-data
+          git rm -rf . >/dev/null 2>&1 || true
+          cp -r /tmp/pub/* .
+          git add briefing.json
+          git commit -m "data: $(date -u +%FT%H:%MZ)"
+          git push -f origin briefing-data
