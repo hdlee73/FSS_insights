@@ -521,6 +521,20 @@ export const range = (cycle, now = new Date(), back = 36) => {
   return [ym(monthsAgo), ym(now)];
 };
 
+// INFO-200 재시도용 기간: 끝을 어제(일별)·전월(월별)·전분기로 당기고 시작은 넉넉히 둔다.
+export const retryRange = (cycle, now = new Date()) => {
+  const pad = (n) => String(n).padStart(2, "0");
+  if (cycle === "D") {
+    const f = (d) => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+    return [f(new Date(now.getTime() - 120 * 86400000)), f(new Date(now.getTime() - 86400000))];
+  }
+  if (cycle === "Q") return [`${now.getUTCFullYear() - 3}Q1`, `${now.getUTCFullYear()}Q3`];
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 36, 1));
+  const ym = (d) => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}`;
+  return [ym(start), ym(end)];
+};
+
 // 항목 이름 끝의 각주 표시("은행전체 1)")를 뗀다.
 const plainName = (name) => String(name || "").replace(/\s*\d+\)\s*$/, "").trim();
 
@@ -576,7 +590,15 @@ async function statOne(spec, env, tables) {
   }
   const [from, to] = range(spec.cycle, new Date(), spec.want ? 18 : spec.yoy ? 30 : 36);
   const path = `StatisticSearch/{key}/json/kr/1/500/${tableCode}/${spec.cycle}/${from}/${to}` + (itemCode ? `/${itemCode}` : "");
-  let rows = (await ecos(env, path)).StatisticSearch.row;
+  let rows;
+  try {
+    rows = (await ecos(env, path)).StatisticSearch.row;
+  } catch (e) {
+    // ECOS가 일시적으로 INFO-200(해당 데이터 없음)을 돌려주는 경우가 있어, 조회 기간을 바꿔 한 번 더 시도한다.
+    if (!/INFO-200/.test(String(e.message))) throw e;
+    const [f2, t2] = retryRange(spec.cycle);
+    rows = (await ecos(env, `StatisticSearch/{key}/json/kr/1/500/${tableCode}/${spec.cycle}/${f2}/${t2}` + (itemCode ? `/${itemCode}` : ""))).StatisticSearch.row;
+  }
   const fetched = rows.length;
   if (spec.want) rows = filterRows(rows, spec.want);
   if (spec.yoy) rows = toYoy(rows);
@@ -619,9 +641,9 @@ async function stats(url, env, ctx) {
     const missing = specs.filter((_, i) => settled[i].status === "rejected").map((s) => s.id);
     // 못 받은 통계마다 사유(ECOS 오류 코드, 통계표·항목 없음, 값 없음 등)를 남긴다.
     const reasons = Object.fromEntries(specs.flatMap((s, i) => (settled[i].status === "rejected" ? [[s.id, String(settled[i].reason?.message || settled[i].reason).slice(0, 160)]] : [])));
-    const fresh = { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": cacheControl(3600, 3600) }, body: new TextEncoder().encode(JSON.stringify({ items, missing, reasons })).buffer };
-    if (items.length) ctx.waitUntil(cache.put(cacheKey, toResponse(fresh)));
-    return items.length ? fresh : { ...fresh, volatile: true }; // 하나도 못 받은 응답은 메모리에 두지 않는다
+    const fresh = { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": missing.length ? cacheControl(60, 60) : cacheControl(3600, 3600) }, body: new TextEncoder().encode(JSON.stringify({ items, missing, reasons })).buffer };
+    if (items.length && !missing.length) ctx.waitUntil(cache.put(cacheKey, toResponse(fresh)));
+    return items.length && !missing.length ? fresh : { ...fresh, volatile: true }; // 일부라도 못 받은 응답은 오래 두지 않는다(일시 오류가 1시간 남는 것을 막음)
   });
   return toResponse(snap);
 }
