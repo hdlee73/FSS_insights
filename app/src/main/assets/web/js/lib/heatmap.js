@@ -41,6 +41,18 @@ export async function loadHeatmap(market) {
   });
 }
 
+/** 한국 정규장(평일 09:00~15:30) 안인지. 휴장일은 모르므로 NAVER 장 상태(OPEN)와 함께 본다. */
+export function krRegular(now = Date.now()) {
+  const k = new Date(now + 9 * 3600_000), d = k.getUTCDay(), m = k.getUTCHours() * 60 + k.getUTCMinutes();
+  return d >= 1 && d <= 5 && m >= 540 && m <= 930;
+}
+/** 장 구분 표기. 정규장 마감 뒤에도 NAVER 시세는 NXT(시간외) 체결가로 이어지므로 "장중"이라 쓰지 않는다. */
+export function sessionText(d, now = Date.now()) {
+  if (d.status !== "OPEN") return "마감";
+  if (krRegular(now)) return "장중";
+  const k = new Date(now + 9 * 3600_000), wd = k.getUTCDay(), m = k.getUTCHours() * 60 + k.getUTCMinutes();
+  return wd >= 1 && wd <= 5 && m > 930 && m < 1200 ? "정규장 마감 · 시간외(NXT) 시세" : "마감";
+}
 const hhmm = (d) => (d.time && /T\d\d:\d\d/.test(d.time) ? d.time.slice(11, 16) : new Date(d.at || Date.now()).toTimeString().slice(0, 5));
 
 // ---- 화면 ----
@@ -119,7 +131,7 @@ export function heatmapPanel(market, { alive = () => true } = {}) {
     for (const b of [...seg, bigBtn]) b.hidden = hidden;
     el.classList.toggle("hm-big", big && !hidden);
     bigBtn.textContent = big ? "✕ 닫기" : "⤢ 크게";
-    sub.textContent = hidden ? "숨김" : err ? err : data ? `${data.status === "OPEN" ? "장중" : "장 밖"} · ${hhmm(data)} 기준${data.partial ? " · 일부만 표시" : ""}${data.status === "OPEN" ? " · 약 30초마다 갱신" : ""}` : "불러오는 중…";
+    sub.textContent = hidden ? "숨김" : err ? err : data ? `${sessionText(data)} · ${hhmm(data)} 기준${data.partial ? " · 일부만 표시" : ""}${data.status === "OPEN" ? " · 약 30초마다 갱신" : ""}` : "불러오는 중…";
     infoLine();
     paint();
   }

@@ -310,7 +310,7 @@ const note = (t) => h("p", { class: "note" }, t);
 
 // ---------- 과거 일별 자료(2020~) ----------
 const EXK = EXCHANGES.map((e) => e[0]);
-const EXCOLOR = { upbit: "#1f6feb", bithumb: "#0f7b62", coinone: "#a36200", korbit: "#6d45b8", gopax: "#8a94a6" };
+const EXCOLOR = { upbit: "#1f5fd6", bithumb: "#f59e0b", coinone: "#14a38b", korbit: "#c2185b", gopax: "#6b7280" };   // 거래소별 색: 파랑·주황·청록·자홍·회색(서로 명확히 구분, 색약 고려)
 /** 2020년 이후 일별 자료(history_long.json)와 최근 집계(history.json)를 날짜별로 합친다. 겹치면 최근 집계가 우선. */
 function buildDaily(data) {
   const m = new Map(), cut = data.snapshot.date || "9999";
@@ -331,10 +331,11 @@ function buildDaily(data) {
 }
 const pad2 = (n) => String(n).padStart(2, "0");
 function bucketKey(date, unit) {
+  if (unit === "week") { const d = new Date(date + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return "주 " + d.toISOString().slice(0, 10); }   // 월요일 시작 주
   const y = date.slice(0, 4), m = Number(date.slice(5, 7));
   return unit === "month" ? `${y}-${pad2(m)}` : unit === "quarter" ? `${y} ${Math.floor((m - 1) / 3) + 1}분기` : unit === "half" ? `${y} ${m <= 6 ? "상" : "하"}반기` : unit === "year" ? y : date;
 }
-const bucketLabel = (k) => (/^\d{4}-\d{2}-\d{2}$/.test(k) ? k.slice(5).replace("-", "/") : /^\d{4}-\d{2}$/.test(k) ? k.slice(2).replace("-", ".") : k);
+const bucketLabel = (k) => (k.startsWith("주 ") ? k.slice(7).replace("-", "/") + "주" : /^\d{4}-\d{2}-\d{2}$/.test(k) ? k.slice(5).replace("-", "/") : /^\d{4}-\d{2}$/.test(k) ? k.slice(2).replace("-", ".") : k);
 function bucketize(daily, from, to, unit, keys) {
   const m = new Map();
   for (const r of daily) {
@@ -390,14 +391,14 @@ function stackedChart(buckets, keys, { mode = "abs", height = 210, width } = {})
 }
 
 /** 거래대금 추이: 일·월·분기·반기·연 단위 + 기간 설정(시작·종료일) */
-const VOL_UNITS = [["day", "일별"], ["month", "월별"], ["quarter", "분기별"], ["half", "반기별"], ["year", "연도별"], ["custom", "기간 설정"]];
+const VOL_UNITS = [["day", "일별"], ["week", "주별"], ["month", "월별"], ["quarter", "분기별"], ["half", "반기별"], ["year", "연도별"], ["custom", "기간 설정"]];
 function volumeCard(daily, data, only) {
   const body = h("div", { class: "stack" });
   const keys = only ? [only] : EXK.filter((k) => daily.some((r) => r.v[k]));
   const minD = daily[0]?.date || "2020-01-01", maxD = daily.at(-1)?.date || "";
   const back = (n) => daily.at(-n)?.date || minD;
   const monthsAgo = (m) => { const d = new Date(maxD + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() - m); const x = d.toISOString().slice(0, 10); return x < minD ? minD : x; };
-  const DEFAULT_FROM = { day: () => back(30), month: () => monthsAgo(24), quarter: () => monthsAgo(36), half: () => monthsAgo(60), year: () => minD, custom: () => monthsAgo(12) };
+  const DEFAULT_FROM = { day: () => back(30), week: () => monthsAgo(6), month: () => monthsAgo(24), quarter: () => monthsAgo(36), half: () => monthsAgo(60), year: () => minD, custom: () => monthsAgo(12) };
   const fI = h("input", { type: "date", min: minD, max: maxD, value: back(30) }), tI = h("input", { type: "date", min: minD, max: maxD, value: maxD });
   const ctrl = h("div", { class: "cr-range" }, h("label", null, "시작 ", fI), h("label", null, "종료 ", tI), h("span", { class: "note" }, `자료: ${minD} ~ ${maxD}`));
   let unit = "day";
@@ -411,7 +412,7 @@ function volumeCard(daily, data, only) {
     const tot = bs.map((b) => keys.reduce((a, k) => a + (b.v[k] || 0), 0));
     const cov = data.long?.coverage || {};
     const miss = Object.entries(cov).filter(([, c]) => c.from > "2020-06-01").map(([k, c]) => `${exName(k)}(${c.from}부터)`);
-    const u = { day: "일", month: "월", quarter: "분기", half: "반기", year: "연도" }[span];
+    const u = { day: "일", week: "주", month: "월", quarter: "분기", half: "반기", year: "연도" }[span];
     const mx = Math.max(...tot);
     body.replaceChildren(
       note(`${f} ~ ${t} · ${u}별 (${bs.length}개)`),
@@ -445,6 +446,10 @@ function sharePanel(daily, data) {
   const ctrl = h("div", { class: "cr-range" });
   const body = h("div", { class: "stack" });
   let unit = "month";
+  let trendSpan = "auto";   // 점유율 추이 차트의 막대 단위(자동 또는 일·주·월·분기)
+  const TREND = [["auto", "자동"], ["day", "일"], ["week", "주"], ["month", "월"], ["quarter", "분기"]];
+  const tS = h("select", { "aria-label": "점유율 추이 단위" }, TREND.map(([v, l]) => h("option", { value: v }, l)));
+  tS.addEventListener("change", () => { trendSpan = tS.value; draw(); });
   const setCtrl = () => {
     const parts = { day: [dI], month: [yS, mS], quarter: [yS, qS], half: [yS, hS], year: [yS], custom: [h("label", null, "시작 ", fI), h("label", null, "종료 ", tI)] }[unit];
     ctrl.replaceChildren(...parts, h("span", { class: "note" }, `자료: ${minD} ~ ${maxD}`));
@@ -461,7 +466,7 @@ function sharePanel(daily, data) {
     const excl = all.filter((k) => !incl.includes(k));
     const sums = Object.fromEntries(incl.map((k) => [k, rows.reduce((a, x) => a + (x.v[k] || 0), 0)]));
     const total = Object.values(sums).reduce((a, b) => a + b, 0);
-    const span = rows.length > 62 ? (rows.length > 1100 ? "quarter" : "month") : "day";
+    const span = trendSpan !== "auto" ? trendSpan : rows.length > 62 ? (rows.length > 1100 ? "quarter" : "month") : "day";
     const bs = bucketize(daily, r.from, r.to, span, incl);
     const ordered = [...incl].sort((a, b) => sums[b] - sums[a]);
     const noCov = EXK.filter((k) => !all.includes(k));
@@ -471,7 +476,7 @@ function sharePanel(daily, data) {
       h("div", { class: "cr-grid2" },
         h("div", { class: "stack" },
           table(["거래소", "기간 거래대금", "점유율"], ordered.map((k) => [exName(k), won(sums[k]) + " 원", pct(sums[k] / total)]).concat([["합계", won(total) + " 원", "100%"]]))),
-        h("div", { class: "stack" }, h("b", { class: "note" }, `점유율 추이(${span === "day" ? "일별" : span === "month" ? "월별" : "분기별"})`), stackedChart(bs, ordered, { mode: "share", height: 200, width: innerWidth < 700 ? 360 : 480 }))),
+        h("div", { class: "stack" }, h("div", { class: "cr-range" }, h("b", { class: "note" }, `점유율 추이(${{ day: "일별", week: "주별", month: "월별", quarter: "분기별" }[span]})`), h("label", null, "단위 ", tS)), stackedChart(bs, ordered, { mode: "share", height: 200, width: innerWidth < 700 ? 360 : 480 }))),
       excl.length || noCov.length ? note(`점유율은 해당 기간 자료가 있는 ${incl.map(exName).join("·")} 기준입니다.${[...excl, ...noCov].length ? " 자료가 부족해 제외: " + [...excl, ...noCov].map(exName).join(", ") + "." : ""}`) : null,
       note("기간 거래대금 = 매일 거래대금(24시 마감 집계, 과거는 거래소 일봉 API 추정치)의 합. 빗썸·코빗은 과거 일봉 자료 범위가 짧거나 추정치입니다."));
   };

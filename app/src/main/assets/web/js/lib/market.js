@@ -112,6 +112,12 @@ export const savePollSec = (v) => store.set("market.pollSec", POLL_CHOICES.inclu
 const QUOTE_TTL = 3_000;
 /** 시세 기준 시각이 이 시간보다 오래되면 ‘지연’으로 표시한다(장중·24시간 지표에서만 쓴다). */
 export const STALE_MS = 20 * 60_000;
+/** 지연 표시 기준: CME 선물과 야후 지수(니케이·항셍·상하이 등 15분 지연)는 3분만 넘어도 표시하고, 그 밖에는 STALE_MS. */
+export function staleLimit(sym, source) {
+  if (/=F$/.test(sym)) return 3 * 60_000;
+  if (source === "Yahoo Finance" && /^\^|\.SS$/.test(sym)) return 3 * 60_000;
+  return STALE_MS;
+}
 
 /** 현재가와 전일 종가. at=시세 기준 시각(ms), source=출처. */
 export function quote(raw) {
@@ -820,8 +826,35 @@ export const saveMacroBriefing = (ids) => store.set("briefing.macro", ids);
 // ---- 자본시장 통계(금융투자협회 FreeSIS, 키 없음) ----
 const KOFIA_LISTS = { 펀드: ["fundList1", "fundList2", "fundList3", "fundList4", "fundList5"], 자금동향: ["fundTrendList1", "fundTrendList2", "fundTrendList3"] };
 const knum = (v) => (typeof v === "number" ? v : Number.isFinite(Number(String(v ?? "").replace(/,/g, "").trim())) && String(v ?? "").trim() ? Number(String(v).replace(/,/g, "")) : null);
+// FreeSIS가 해외 IP(Cloudflare Worker 포함)를 막으므로, 한국 망의 앱이 받아 서버(/kofia/stats)에 올린 자료를 먼저 쓴다.
+// 서버 자료가 3시간 안이면 그것을 쓰고, 오래됐거나 없으면 서버를 거쳐 직접 받아 보고, 그것도 안 되면 오래된 서버 자료라도 보여 준다.
+const KOFIA_FRESH_MS = 3 * 3600_000;
+// 화면 순서: 자금동향 → 펀드 (서버 자료·직접 수집 모두 같은 순서로 맞춘다. 숨김 설정은 항목 key 기준이라 영향 없음)
+const KOFIA_ORDER = ["자금동향", "펀드"];
+const kofiaRank = (t) => { const i = KOFIA_ORDER.indexOf(t); return i < 0 ? KOFIA_ORDER.length : i; };
+function orderKofia(groups) {
+  const sorted = [...groups].sort((a, b) => kofiaRank(a.title) - kofiaRank(b.title));
+  return Object.assign(sorted, { sharedAt: groups.sharedAt });
+}
 export function loadKofia() {
-  return cached("kofia", 600_000, async () => {
+  return cached("kofia", 600_000, async () => orderKofia(await loadKofiaRaw()));
+}
+function loadKofiaRaw() {
+  return (async () => {
+    const shared = await api("/kofia/stats").catch(() => null);
+    const sharedGroups = shared && Array.isArray(shared.groups) && shared.groups.length ? Object.assign(shared.groups, { sharedAt: shared.generatedAt }) : null;
+    const age = sharedGroups ? Date.now() - Date.parse(shared.generatedAt) : Infinity;
+    if (sharedGroups && age < KOFIA_FRESH_MS) return sharedGroups;
+    try {
+      return await loadKofiaLive();
+    } catch (e) {
+      if (sharedGroups) return sharedGroups;
+      throw e;
+    }
+  })();
+}
+async function loadKofiaLive() {
+  {
     const { text } = await fetchSite("https://freesis.kofia.or.kr/alootStatsAll/STATTOT0600000900BO.do", {
       method: "POST",
       contentType: "application/json; charset=UTF-8",
@@ -847,5 +880,5 @@ export function loadKofia() {
     }
     if (!groups.length) throw new Error("금융투자협회 응답에 자료가 없습니다");
     return groups;
-  });
+  }
 }

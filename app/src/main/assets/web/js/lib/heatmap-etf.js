@@ -33,6 +33,11 @@ export function krOpen(now = Date.now()) {
   return d >= 1 && d <= 5 && m >= 540 && m <= 935;
 }
 
+/** 평일 정규장 마감(15:30) 뒤 20:00까지는 NAVER 시세가 NXT(시간외) 체결가로 이어진다. */
+function afterHours(now = Date.now()) {
+  const k = new Date(now + 9 * 3600_000), d = k.getUTCDay(), m = k.getUTCHours() * 60 + k.getUTCMinutes();
+  return d >= 1 && d <= 5 && m > 930 && m < 1200;
+}
 const hhmm = (d) => new Date(d.at || Date.now()).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
 
 /** 칸 하나(순수 DOM). 크면 [브랜드 배지 / 이름 / 등락률], 작으면 [색 점 + 이름], 아주 작으면 비워 둔다. */
@@ -127,7 +132,7 @@ export function etfHeatmapPanel({ alive = () => true } = {}) {
     el.classList.toggle("hm-big", big && !hidden);
     bigBtn.textContent = big ? "✕ 닫기" : "⤢ 크게";
     const cnt = data && data.count ? ` · 전체 ${data.count.toLocaleString("ko-KR")}개 중 상위 ${eff}개` : "";
-    sub.textContent = hidden ? "숨김" : err ? err : data ? `분류별 · ${hhmm(data)} 기준${cnt}${krOpen() ? " · 약 30초마다 갱신" : ""}` : "불러오는 중…";
+    sub.textContent = hidden ? "숨김" : err ? err : data ? `분류별 · ${afterHours() ? "정규장 마감 · 시간외(NXT) 시세 · " : ""}${hhmm(data)} 기준${cnt}${krOpen() ? " · 약 30초마다 갱신" : ""}` : "불러오는 중…";
     infoLine();
     paint();
   }
