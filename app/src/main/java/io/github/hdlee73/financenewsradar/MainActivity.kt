@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import io.github.hdlee73.financenewsradar.data.BriefingAlert
 import io.github.hdlee73.financenewsradar.data.KeywordAlerts
+import io.github.hdlee73.financenewsradar.data.SharedDataSync
 import io.github.hdlee73.financenewsradar.data.UpdateChecker
 import io.github.hdlee73.financenewsradar.data.UsageStats
 import io.github.hdlee73.financenewsradar.ui.FinanceNewsRadarApp
@@ -50,6 +51,8 @@ class MainActivity : ComponentActivity() {
         UsageStats.init(applicationContext)
         UsageStats.onForeground(applicationContext) // 방문 1회
         lifecycleScope.launch { UsageStats.sendIfNeeded(applicationContext) }
+        // 한국 망의 기기만 받을 수 있는 금투협 자료를 서버에 올려 웹 화면이 쓰게 한다(30분에 한 번까지).
+        lifecycleScope.launch { SharedDataSync.run(applicationContext) }
         // 앞에 보이는 동안 1분마다 사용 시간을 쌓고, 10분마다 서버에 올린다. 뒤로 가면 멈춘다(onStop).
         heartbeat?.cancel()
         heartbeat = lifecycleScope.launch {

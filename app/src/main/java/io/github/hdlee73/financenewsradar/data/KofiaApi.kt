@@ -89,4 +89,34 @@ class KofiaApi {
             c.disconnect()
         }
     }
+
+    /**
+     * 받은 자료를 서버(/kofia/stats)에 올려 웹이 읽게 한다. FreeSIS가 해외 IP(서버)를 막아 한국 망의 기기만 받을 수 있기 때문이다.
+     * 실패해도 이 기기 화면에는 영향이 없다. 반환: 서버 응답 코드(서버 주소가 없으면 null).
+     */
+    suspend fun upload(groups: List<KofiaGroup>): Int? = withContext(Dispatchers.IO) {
+        if (!NewsProxy.isConfigured) return@withContext null
+        val c = URI(NewsProxy.url.trimEnd('/') + "/kofia/stats").toURL().openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 10_000
+            c.readTimeout = 20_000
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            c.setRequestProperty("X-App-Token", NewsProxy.token)
+            c.outputStream.use { it.write(toSharedJson(groups).toByteArray(Charsets.UTF_8)) }
+            c.responseCode
+        } finally {
+            c.disconnect()
+        }
+    }
 }
+
+/** 서버·웹이 쓰는 모양({groups:[{title,sections:[{title,asOf,unit,items:[{key,name,value,change,changeText}]}]}]}). */
+internal fun toSharedJson(groups: List<KofiaGroup>): String = JSONObject().put("groups", JSONArray().also { ga ->
+    for (g in groups) ga.put(JSONObject().put("title", g.title).put("sections", JSONArray().also { sa ->
+        for (s in g.sections) sa.put(JSONObject().put("title", s.title).put("asOf", s.asOf).put("unit", s.unit).put("items", JSONArray().also { ia ->
+            for (i in s.items) ia.put(JSONObject().put("key", i.key).put("name", i.name).put("value", i.value).put("changeText", i.changeText).also { o -> i.change?.let { o.put("change", it) } })
+        }))
+    }))
+}).toString()
