@@ -260,3 +260,45 @@ console.log("first-visit ping OK");
   assert.equal(e2.series[0].unList[0].st, 3); // 11/20~22
 }
 console.log("day-first/streak OK");
+
+// 봇 분류·자동 제외
+{
+  const { classifyClient, isBotClient, usagePing, adminApi } = await import("./usage-lib.js?bot");
+  const H = (ua, al = "ko-KR") => new Headers({ "User-Agent": ua, "Accept-Language": al });
+  const CH = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  assert.equal(classifyClient(H(CH), { country: "KR", asn: 4766, asOrganization: "Korea Telecom" }).cls, "ok");
+  assert.equal(classifyClient(H(CH + " (compatible; Googlebot/2.1)")).cls, "bot");
+  assert.equal(classifyClient(H("Slackbot-LinkExpanding 1.0")).cls, "bot");
+  assert.equal(classifyClient(H("")).cls, "bot");
+  assert.equal(classifyClient(H(CH), { verifiedBotCategory: "Monitoring" }).cls, "bot");
+  const dc = classifyClient(H(CH, ""), { country: "US", asn: 16509, asOrganization: "Amazon.com, Inc." });
+  assert.deepEqual([dc.cls, dc.lang, dc.cc, dc.bv, dc.os], ["dc", "none", "US", "131", "Windows"]);
+  assert.equal(classifyClient(H(CH), { asOrganization: "Cloudflare, Inc." }).cls, "ok"); // WARP 는 제외 대상 아님
+  assert.equal(JSON.stringify(dc).includes("Mozilla"), false); // UA 원문 미저장
+  assert.equal(isBotClient("dc", 0), true);
+  assert.equal(isBotClient("dc", 60), false);
+  assert.equal(isBotClient("bot", 600), true);
+  assert.equal(isBotClient("ok", 0), false);
+
+  const { DatabaseSync } = await import("node:sqlite");
+  const sq = new DatabaseSync(":memory:");
+  const stmt = (sql) => { let b = []; const o = {
+    bind(...a) { b = a; return o; },
+    async run() { sq.prepare(sql).run(...b); return {}; },
+    async all() { return { results: sq.prepare(sql).all(...b) }; },
+    async first() { return sq.prepare(sql).get(...b) ?? null; },
+  }; return o; };
+  const env = { APP_TOKEN: "t", ADMIN_TOKEN: "k", DB: { prepare: stmt, async batch(l) { for (const s of l) await s.run(); } } };
+  const today = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+  const ping = (id, ua, cf, sec) => { const r = new Request("https://x/usage/ping", { method: "POST", headers: { "User-Agent": ua }, body: JSON.stringify({ id, v: "web-3.0", days: [{ d: today, m: { 홈: 1 }, vis: 1, sec }] }) }); Object.defineProperty(r, "cf", { value: cf }); return usagePing(r, env); };
+  await ping("a".repeat(20), CH, { country: "KR", asOrganization: "Korea Telecom" }, 120); // 사람
+  await ping("b".repeat(20), CH, { country: "US", asOrganization: "Amazon.com, Inc." }, 0); // 데이터센터·무사용 → 제외
+  await ping("c".repeat(20), CH, { country: "US", asOrganization: "Amazon.com, Inc." }, 300); // 데이터센터지만 실사용 → 유지
+  await ping("d".repeat(20), "Slackbot 1.0", {}, 300); // 봇 UA → 제외
+  const api = await (await adminApi(new Request("https://x/admin/api", { headers: { "X-Admin-Token": "k" } }), new URL("https://x/admin/api"), env)).json();
+  assert.equal(api.totalInstalls, 2);
+  assert.equal(api.bots.length, 2);
+  assert.deepEqual(api.bots.map((b) => b.cls).sort(), ["bot", "dc"]);
+  assert.equal(api.engagement.series.at(-1).dau, 2);
+}
+console.log("bot classify OK");

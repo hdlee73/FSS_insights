@@ -26,6 +26,9 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS usage_first (uid TEXT PRIMARY KEY, first_at INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS usage_exclude (prefix TEXT PRIMARY KEY, added INTEGER NOT NULL)",
   // 관리자가 접속자 익명 ID(앞부분)에 붙이는 태그(메모·라벨). 색상은 정해진 목록 중 하나.
+  // 접속 신호를 처음 보낸 설치의 '요청 환경' 분류(봇 식별용). UA 원문·IP는 저장하지 않고 분류값만 둔다.
+  //  cls: ok(보통) · dc(데이터센터 망, 의심) · bot(UA·검증된 봇 등 확실). why: 근거. br/os/bv: 브라우저·OS·주버전. cc: 국가. asn/org: 통신사·호스팅 망(번호·조직명 일부).
+  "CREATE TABLE IF NOT EXISTS usage_client (uid TEXT PRIMARY KEY, day TEXT NOT NULL, cls TEXT NOT NULL, why TEXT, br TEXT, os TEXT, bv TEXT, cc TEXT, asn INTEGER, org TEXT, lang TEXT)",
   "CREATE TABLE IF NOT EXISTS usage_tag (prefix TEXT PRIMARY KEY, tag TEXT NOT NULL, color TEXT NOT NULL DEFAULT 'gray', updated INTEGER NOT NULL)",
 ];
 let schemaReady = false;
@@ -105,6 +108,39 @@ export function sanitizePing(body, nowMs = Date.now()) {
   return days.length ? { id, version, days, env: env && Object.values(env).some(Boolean) ? env : null } : null;
 }
 
+// 요청 머리글에서 봇 여부를 가린다(순수 함수, 테스트 가능). 저장하는 것은 분류값뿐이다.
+const BOT_UA = /((?<!cu)bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|monitor|uptime|pingdom|lighthouse|pagespeed|gtmetrix|headless|phantom|selenium|playwright|puppeteer|curl\/|wget|python|aiohttp|requests|axios|node-fetch|undici|go-http|java\/|okhttp\/[0-9.]+$|libwww|httpclient|scanner|checker|validator|archiver|fetch|ahrefs|semrush|censys|shodan|zgrab|nmap)/i;
+// 사람이 잘 쓰지 않는 호스팅·클라우드 망(회사·가정·통신사 망이 아님). Cloudflare(WARP)·통신사는 넣지 않는다.
+const DC_ORG = /(amazon|aws|google (cloud|llc)|microsoft|azure|digitalocean|ovh|hetzner|linode|akamai|oracle|alibaba|tencent|vultr|choopa|m247|leaseweb|contabo|scaleway|datacamp|cogent|zenlayer|data ?center|hosting|server|cloud(?!flare)|vps)/i;
+const SAFE = (v, n) => String(v ?? "").replace(/[^0-9A-Za-z .+_\-]/g, "").trim().slice(0, n);
+
+export function classifyClient(headers, cf = {}) {
+  const ua = String(headers.get("User-Agent") ?? "");
+  const br = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\/|CriOS\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "other";
+  const os = /Android/.test(ua) ? "Android" : /iPhone|iPad|iPod/.test(ua) ? "iOS" : /Windows/.test(ua) ? "Windows" : /Macintosh|Mac OS X/.test(ua) ? "Mac" : /Linux|X11|CrOS/.test(ua) ? "Linux" : "other";
+  const bv = (ua.match(/(?:Chrome|Firefox|Version|CriOS)\/(\d+)/) ?? [])[1] ?? "";
+  const lang = SAFE((headers.get("Accept-Language") ?? "").slice(0, 2), 2).toLowerCase() || "none";
+  const org = SAFE(cf.asOrganization, 40);
+  const asn = Number.isFinite(Number(cf.asn)) ? Number(cf.asn) : null;
+  const cc = SAFE(cf.country, 2).toUpperCase();
+  let cls = "ok", why = "";
+  const token = ua.match(BOT_UA)?.[1];
+  if (!ua) { cls = "bot"; why = "ua:empty"; }
+  else if (cf.verifiedBotCategory) { cls = "bot"; why = "verified:" + SAFE(cf.verifiedBotCategory, 30); }
+  else if (token) { cls = "bot"; why = "ua:" + SAFE(token, 20).toLowerCase(); }
+  else if (DC_ORG.test(String(cf.asOrganization ?? ""))) { cls = "dc"; why = "dc"; }
+  return { cls, why, br, os, bv, cc, asn, org, lang };
+}
+
+/**
+ * 통계에서 뺄 설치인지. bot 은 항상 뺀다. dc(데이터센터 망)는 실제로 쓴 흔적(하루 사용 10초 이상)이 없을 때만 뺀다.
+ * 사람이 사내 VPN·클라우드 PC 로 접속해 실제 사용하면 dc 여도 살아남는다.
+ */
+export const BOT_MIN_SECS = 10;
+export function isBotClient(cls, maxSecs) {
+  return cls === "bot" || (cls === "dc" && (maxSecs ?? 0) < BOT_MIN_SECS);
+}
+
 export async function usagePing(request, env) {
   if (!env.DB) return reply({ error: "통계 저장소(D1)가 연결되지 않았습니다" }, 503);
   // 자동화 브라우저(테스트·점검)의 신호는 저장하지 않는다. 웹 쪽에서도 막지만 옛 캐시 버전을 대비한 방어다.
@@ -135,6 +171,12 @@ export async function usagePing(request, env) {
     );
   }
   // 최초 접속 시각: 이 설치의 접속 기록이 아직 하나도 없을 때만 지금 시각을 적는다(이미 있으면 무시 → 기존 사용자·재접속은 바뀌지 않음).
+  // 요청 환경 분류(처음 한 번만 저장, 이후 신호는 그대로 둔다)
+  const cl = classifyClient(request.headers, request.cf ?? {});
+  statements.push(
+    env.DB.prepare("INSERT OR IGNORE INTO usage_client (uid, day, cls, why, br, os, bv, cc, asn, org, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(uid, kstToday, cl.cls, cl.why, cl.br, cl.os, cl.bv, cl.cc, cl.asn, cl.org, cl.lang)
+  );
   statements.push(
     env.DB.prepare("INSERT OR IGNORE INTO usage_first (uid, first_at) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM usage_daily WHERE uid = ?)").bind(uid, nowMs, uid)
   );
@@ -671,7 +713,15 @@ export async function adminApi(request, url, env) {
   const pf = ["app", "web"].includes(url.searchParams.get("platform")) ? url.searchParams.get("platform") : "all";
   const excluded = await excludedPrefixes(env.DB);
   const tags = await tagMap(env.DB);
-  const isEx = (uid) => excluded.some((p) => String(uid).startsWith(p));
+  // 자동 봇 제외: 요청 환경 분류(usage_client)와 실제 사용 시간으로 가린다. 수동 제외 목록과 별개이며 언제든 근거를 볼 수 있다.
+  const [clientRes, secRes] = await Promise.all([
+    env.DB.prepare("SELECT uid, day, cls, why, br, os, bv, cc, asn, org, lang FROM usage_client WHERE cls != 'ok'").all(),
+    env.DB.prepare("SELECT uid, MAX(secs) AS m FROM usage_activity GROUP BY uid").all(),
+  ]);
+  const maxSecs = new Map((secRes.results ?? []).map((r) => [r.uid, r.m]));
+  const botRows = (clientRes.results ?? []).filter((c) => isBotClient(c.cls, maxSecs.get(c.uid)));
+  const botSet = new Set(botRows.map((c) => c.uid));
+  const isEx = (uid) => botSet.has(uid) || excluded.some((p) => String(uid).startsWith(p));
   const exSql = excluded.map(() => " AND uid NOT LIKE ?").join("");
   const exBind = excluded.map((p) => p + "%");
   const totalSql =
@@ -694,10 +744,25 @@ export async function adminApi(request, url, env) {
     env.DB.prepare("SELECT day, uid, visits, secs, last_at, first_at FROM usage_activity WHERE day >= ?").bind(dayShift(to, -400)).all(),
     env.DB.prepare("SELECT uid, first_at FROM usage_first").all(),
   ]);
+  // 총 설치 수에서도 자동 제외된 봇을 뺀다(수동 제외는 위 SQL 이 이미 뺐다).
+  let botInTotal = 0;
+  if (botSet.size) {
+    const r = await env.DB.prepare("SELECT DISTINCT uid, version FROM usage_daily WHERE uid IN (SELECT uid FROM usage_client WHERE cls != 'ok')" + exSql).bind(...exBind).all();
+    const seen = new Set();
+    for (const x of r.results ?? []) {
+      if (!botSet.has(x.uid) || seen.has(x.uid)) continue;
+      if (pf === "web" && platformOf(x.version) !== "web") continue;
+      if (pf === "app" && platformOf(x.version) !== "app") continue;
+      seen.add(x.uid); botInTotal++;
+    }
+  }
   const keep = (rows) => (rows.results ?? []).filter((r) => !isEx(r.uid));
   const allRows = keep(daily), menuUserRows = keep(menuUser);
   return reply({
-    from, to, totalInstalls: total?.n ?? 0, excluded, tags,
+    from, to, totalInstalls: Math.max(0, (total?.n ?? 0) - botInTotal), excluded, tags,
+    // 자동 제외된 봇(익명 ID 앞 6자리·분류·근거·망 정보). 최근 100건.
+    bots: botRows.sort((a, b) => String(b.day).localeCompare(String(a.day))).slice(0, 100)
+      .map((c) => ({ id: String(c.uid).slice(0, 6), day: c.day, cls: c.cls, why: c.why, br: c.br, os: c.os, bv: c.bv, cc: c.cc, asn: c.asn, org: c.org, lang: c.lang })),
     ...summarize(allRows, menu.results ?? [], from, to, menuUserRows, pf),
     engagement: engagement({ allRows, activityRows: keep(activity), firstRows: keep(firstAtRows), from, to, platform: pf, ufrom, uto }),
     detail: detail({ allRows, menuUserRows, prevMenuUserRows: keep(prevMenuUser), hourRows: keep(hourRows), errorRows: keep(errorRows), envRows: keep(envRows), from, to, span, platform: pf }),
@@ -726,19 +791,19 @@ dialog{border:1px solid var(--ln);border-radius:14px;background:var(--card);colo
 <div class="card"><input id="tok" type="password" placeholder="관리자 토큰" autocomplete="off"> <select id="pf"><option value="all">전체(앱+웹)</option><option value="app">앱만</option><option value="web">웹만</option></select> <select id="span"><option value="14">14일</option><option value="30" selected>30일</option><option value="90">90일</option></select> <button id="go">조회</button> <span id="msg" class="leg"></span></div>
 <div id="out" hidden>
 <div class="card"><div class="kpi"><div><b id="k1"></b><span>오늘 DAU</span></div><div><b id="k2"></b><span>최근 7일 WAU</span></div><div><b id="k3"></b><span>최근 30일 MAU</span></div><div><b id="k4"></b><span>누적 설치(고유)</span></div></div><div id="split" class="leg" style="margin-top:8px;text-align:center"></div></div>
+<div class="card"><h2>날짜별 접속자 상세 <select id="engday"></select></h2><div id="engusum" class="leg"></div><div style="margin:6px 0"><input id="tf" type="search" placeholder="ID·태그 검색(아래 두 접속자 표에 적용)" maxlength="40" style="width:100%;box-sizing:border-box"></div><div style="overflow-x:auto"><table id="engu" style="white-space:nowrap;min-width:700px"></table></div><div class="leg">접속자는 익명 ID(설치별 해시의 앞 6자리)로만 표시되며 이름·기기 정보와 연결되지 않습니다. 사용 시간이 긴 순입니다. 누적 접속일은 접속 신호를 받은 모든 날(측정 여부와 무관)을 센 값이고, 미측정 행의 누적 방문·시간은 다른 날 측정된 기록이 있을 때만 채워지며(없으면 -), 누적 방문·시간은 방문·시간이 측정된 날(웹·앱 방문·시간 기록 시작일 이후)만 더한 값이라 실제 사용 이력보다 적을 수 있으며, 접속일보다 측정일이 적으면 방문 옆에 '측정 N일'을 작게 표시합니다(제외한 접속자는 빠집니다). 표가 넓으면 옆으로 밀어 보세요. 버전 = 그날(기간 표는 기간 중 가장 최근 날) 쓴 앱·웹 버전이며 기록이 없으면 -입니다. 최초 접속 = 그 사용자의 신호를 서버가 처음 받은 시각(한국시간)이며, 이 기능이 배포된 뒤 처음 접속한 사용자부터 시각이 기록되고 그 이전 사용자는 접속 기록이 처음 남은 날짜만 표시됩니다(연도가 올해와 다르면 앞에 연도 두 자리). 당일 최초 = 선택한 날짜에 서버가 처음 신호를 받은 시각(한국시간, 이 기능 배포 이후 접속분부터 기록되며 이전은 -)이며 위 최초 접속(전체 기준)과 다릅니다. 연속 접속일 = 선택한 날짜까지 하루도 빠지지 않고 접속한 일수입니다. 최종 접속 머리글을 누르면 최종 접속 시각 순(내림차순 → 오름차순 → 기본 순)으로 정렬됩니다. 최종 접속 = 서버가 마지막으로 그 사용자의 신호(열기·사용 중 전송·닫기)를 받은 시각(한국시간)이며, 오늘 접속분부터 기록됩니다. 미측정 = 그날 접속 신호는 받았지만 방문·사용 시간 기록이 없는 사용자입니다(방문·시간 측정 기능이 들어가기 전 웹·앱 버전을 쓰거나, 새 버전으로 아직 갱신되지 않은 기기). 버전 열로 확인할 수 있으며 갱신되면 측정으로 바뀝니다. 사용 시간 0초는 열자마자 닫는 등으로 시간 전송 전에 끝난 경우입니다(웹 v2.21.2부터 보완).</div></div>
 ${CALLS_CARD}
 <div class="card"><h2>사용자별 일일 방문 횟수·사용 시간</h2><div id="eng" class="kpi"></div><div id="engnote" class="leg" style="margin-top:6px"></div>
 <h2 style="margin-top:10px">일자별 평균 (선: 방문 횟수 <span style="color:var(--a)">●</span> · 사용 시간(분) <span style="color:var(--b)">●</span>, 각자 최대값 기준 비율)</h2><svg id="engc" viewBox="0 0 600 200" preserveAspectRatio="none"></svg>
 <h2 style="margin-top:10px">하루 방문 횟수 분포 (사용자·일 기준)</h2><div id="engv"></div><h2 style="margin-top:8px">하루 사용 시간 분포</h2><div id="engt"></div>
 <details style="margin-top:8px"><summary class="leg">일자별 표</summary><table id="engd"></table></details>
-<h2 style="margin-top:10px">날짜별 접속자 상세 <select id="engday"></select></h2><div id="engusum" class="leg"></div><div style="margin:6px 0"><input id="tf" type="search" placeholder="ID·태그 검색(아래 두 접속자 표에 적용)" maxlength="40" style="width:100%;box-sizing:border-box"></div><div style="overflow-x:auto"><table id="engu" style="white-space:nowrap;min-width:700px"></table></div><div class="leg">접속자는 익명 ID(설치별 해시의 앞 6자리)로만 표시되며 이름·기기 정보와 연결되지 않습니다. 사용 시간이 긴 순입니다. 누적 접속일은 접속 신호를 받은 모든 날(측정 여부와 무관)을 센 값이고, 미측정 행의 누적 방문·시간은 다른 날 측정된 기록이 있을 때만 채워지며(없으면 -), 누적 방문·시간은 방문·시간이 측정된 날(웹·앱 방문·시간 기록 시작일 이후)만 더한 값이라 실제 사용 이력보다 적을 수 있으며, 접속일보다 측정일이 적으면 방문 옆에 '측정 N일'을 작게 표시합니다(제외한 접속자는 빠집니다). 표가 넓으면 옆으로 밀어 보세요. 버전 = 그날(기간 표는 기간 중 가장 최근 날) 쓴 앱·웹 버전이며 기록이 없으면 -입니다. 최초 접속 = 그 사용자의 신호를 서버가 처음 받은 시각(한국시간)이며, 이 기능이 배포된 뒤 처음 접속한 사용자부터 시각이 기록되고 그 이전 사용자는 접속 기록이 처음 남은 날짜만 표시됩니다(연도가 올해와 다르면 앞에 연도 두 자리). 당일 최초 = 선택한 날짜에 서버가 처음 신호를 받은 시각(한국시간, 이 기능 배포 이후 접속분부터 기록되며 이전은 -)이며 위 최초 접속(전체 기준)과 다릅니다. 연속 접속일 = 선택한 날짜까지 하루도 빠지지 않고 접속한 일수입니다. 최종 접속 머리글을 누르면 최종 접속 시각 순(내림차순 → 오름차순 → 기본 순)으로 정렬됩니다. 최종 접속 = 서버가 마지막으로 그 사용자의 신호(열기·사용 중 전송·닫기)를 받은 시각(한국시간)이며, 오늘 접속분부터 기록됩니다. 미측정 = 그날 접속 신호는 받았지만 방문·사용 시간 기록이 없는 사용자입니다(방문·시간 측정 기능이 들어가기 전 웹·앱 버전을 쓰거나, 새 버전으로 아직 갱신되지 않은 기기). 버전 열로 확인할 수 있으며 갱신되면 측정으로 바뀝니다. 사용 시간 0초는 열자마자 닫는 등으로 시간 전송 전에 끝난 경우입니다(웹 v2.21.2부터 보완).</div>
 <h2 style="margin-top:14px">기간별 접속자 합산</h2>
 <div><select id="uq"><option value="7">최근 7일</option><option value="30">최근 30일</option><option value="all">전체(측정 시작 이후)</option><option value="custom">직접 선택</option></select> <input type="date" id="ufrom"> ~ <input type="date" id="uto"> <button id="ugo">보기</button></div>
 <div id="usum" class="leg" style="margin:6px 0"></div><div style="overflow-x:auto"><table id="uper" style="white-space:nowrap;min-width:620px"></table></div>
 <div class="leg">선택한 기간 안에서 접속자별로 접속한 날 수, 방문 횟수, 사용 시간을 더한 표입니다(위의 "날짜별 접속자 상세"는 하루만 보는 표). 접속일수는 접속 신호를 받은 모든 날을 세며, 방문·사용 시간은 측정이 시작된 날 이후 값만 더합니다(그 이전은 값이 없음). 제외한 접속자는 빠집니다. 사용 시간이 긴 순이며 최대 500명까지 보여 줍니다.</div>
 <div class="leg" style="margin-top:6px">방문 = 앱·웹을 열 때마다 1회(앱은 다시 앞으로 가져올 때, 웹은 처음 열거나 다른 탭·창에서 돌아올 때도 포함). 사용 시간 = 화면이 보이는 동안 1분 단위로 기록(백그라운드·숨김 시간 제외). 이 기능이 들어간 새 앱·웹을 쓴 사용자만 집계되며, 그 이전 날짜는 값이 없습니다. 오늘 값은 사용 중에도 몇 분마다·화면을 닫을 때 올라옵니다.</div></div>
 <div class="card"><h2>접속자 태그</h2><div id="taglist" class="leg"></div><div class="leg" style="margin-top:6px">접속자 표의 ID를 눌러 열리는 창에서 태그(최대 20자)와 색상을 지정·수정·삭제합니다. 태그는 이 관리자 화면에만 보이며 접속자에게 전달되지 않습니다.</div></div>
-<div class="card"><h2>통계에서 제외할 접속자</h2><input id="exid" placeholder="익명 ID(예: 18a57f)" size="12"> <button id="exadd">제외 추가</button><div id="exlist" class="leg" style="margin-top:6px"></div><div class="leg">운영자 본인 기기 등을 제외합니다. 아래 "날짜별 접속자 상세"의 ID를 눌러도 추가됩니다. 제외하면 DAU·WAU·MAU·방문·사용 시간·메뉴·신규/재방문 등 모든 집계에서 빠지고, 이후 신호도 저장하지 않습니다. 앱·웹 정보 화면의 통계 끄기 스위치로 그 기기에서 아예 보내지 않게 할 수도 있습니다.</div></div>
+<div class="card"><h2>통계에서 제외할 접속자</h2><input id="exid" placeholder="익명 ID(예: 18a57f)" size="12"> <button id="exadd">제외 추가</button><div id="exlist" class="leg" style="margin-top:6px"></div><div id="botlist" class="leg" style="margin-top:6px"></div><div class="leg">운영자 본인 기기 등을 제외합니다. 아래 "날짜별 접속자 상세"의 ID를 눌러도 추가됩니다. 제외하면 DAU·WAU·MAU·방문·사용 시간·메뉴·신규/재방문 등 모든 집계에서 빠지고, 이후 신호도 저장하지 않습니다. 앱·웹 정보 화면의 통계 끄기 스위치로 그 기기에서 아예 보내지 않게 할 수도 있습니다.</div></div>
 <div class="card"><h2>일자별 활성사용자</h2><svg id="chart" viewBox="0 0 600 200" preserveAspectRatio="none"></svg><div class="leg"><b style="background:var(--a)"></b>DAU<b style="background:var(--b)"></b>WAU(7일)<b style="background:var(--c)"></b>MAU(30일)</div></div>
 <div class="card"><h2>버전별 분포 (최근 7일 활성)</h2><div id="ver"></div></div>
 <div class="card"><h2>메뉴별 사용자 수·열린 횟수</h2><table id="menu"></table><div class="leg">사용자 수는 조회 기간 중 그 메뉴를 연 서로 다른 설치 수입니다. 메뉴 기록은 사용자가 다음 날 앱을 열 때 올라오므로 오늘 것은 내일부터 보입니다.</div></div>
@@ -776,6 +841,7 @@ bars($("ver"),d.versions);
 const ms=Object.entries(d.menus).sort((a,b)=>b[1].users-a[1].users||b[1].hits-a[1].hits);
 $("menu").innerHTML="<tr><th>메뉴</th><th>사용자</th><th>이전 기간</th><th>횟수</th>"+d.weekDays.map(x=>"<th>"+x.slice(5)+"</th>").join("")+"</tr>"+(ms.length?ms.map(([k,v])=>"<tr><td>"+esc(k)+"</td><td>"+v.users+"</td><td>"+(d.detail.prevMenuUsers[k]??0)+"</td><td>"+v.hits+"</td>"+d.weekDays.map(x=>"<td>"+(v.daily[x]||"")+"</td>").join("")+"</tr>").join(""):"<tr><td colspan=11>자료 없음</td></tr>");
 
+$("botlist").innerHTML=(d.bots&&d.bots.length)?"<b>자동 제외된 봇 의심 "+d.bots.length+"건</b> (최근순) — 봇=UA·검증봇, 의심=데이터센터 망이면서 사용 10초 미만<br>"+d.bots.slice(0,30).map(b=>"<code>"+esc(b.id)+"</code> "+esc(b.day)+" "+(b.cls==="bot"?"봇":"의심")+" ["+esc(b.why||"")+"] "+esc(b.br)+"/"+esc(b.os)+(b.bv?" "+esc(b.bv):"")+" "+esc(b.cc||"?")+" AS"+esc(b.asn==null?"?":b.asn)+" "+esc(b.org||"")).join("<br>"):"자동 제외된 봇 없음(이 기능 배포 뒤 첫 접속분부터 분류)";
 $("exlist").innerHTML=d.excluded.length?"제외 중: "+d.excluded.map(x=>"<code>"+esc(x)+"</code> <a href='#' data-rm='"+esc(x)+"' onclick='return false'>해제</a>").join(" · "):"제외 중인 접속자 없음";
 const fy=new Date(Date.now()+9*3600000).getUTCFullYear(),ff=u=>{if(u.fa){const k=new Date(u.fa+9*3600000).toISOString();return(+k.slice(0,4)!==fy?k.slice(2,4)+"/":"")+k.slice(5,10).replace("-","/")+" "+k.slice(11,16)}if(u.fd)return"<span title='시각 미기록(이 기능 이전 사용자) — 접속 기록이 처음 남은 날짜'>"+(+u.fd.slice(0,4)!==fy?u.fd.slice(2,4)+"/":"")+u.fd.slice(5,10).replace("-","/")+"</span>";return"-"},fk=(t,o)=>{if(!t)return"-";const k=new Date(t+9*3600000).toISOString();if(o)return k.slice(11,16);return k.slice(5,10).replace("-","/")+" "+k.slice(11,16)},E=d.engagement,mn=(m,d)=>m!=null&&d>m?" <small style='color:#888'>(측정 "+m+"일)</small>":"",fm=v=>v==null?"-":(Math.round(v*10)/10).toString(),ft=v=>{if(v==null)return"-";v=Math.round(v);return v<60?v+"초":Math.floor(v/60)+"분"+(v%60?" "+v%60+"초":"")};
 $("eng").innerHTML=[[fm(E.avgVisits)+"회","평균 방문 / 사용자·일"],[E.userDays?E.maxVisits+"회":"-","최대 방문(한 사람·하루)"],[ft(E.avgSecs),"평균 사용 시간 / 사용자·일"],[E.userDays?ft(E.maxSecs):"-","최대 사용 시간"]].map(x=>"<div><b>"+x[0]+"</b><span>"+x[1]+"</span></div>").join("");
