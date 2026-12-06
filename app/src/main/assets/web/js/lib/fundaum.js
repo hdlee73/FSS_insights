@@ -5,6 +5,7 @@ import { hangulize } from "./dartmatch.js";
 
 export const DATA_URL = "https://raw.githubusercontent.com/hdlee73/FSS_insights/fund-data/fund-aum.json";
 const REFRESH_MS = 6 * 3600 * 1000;
+const STALE_MS = 30 * 3600 * 1000;
 const CACHE = "fss-data";
 
 const noise = /주식회사|유한회사|\(주\)|㈜|\(유\)|\s|[.,·]/g;
@@ -42,7 +43,9 @@ export async function loadFundAum(force = false) {
   const at = +(old?.headers.get("X-Saved-At") || 0);
   if (old && !force && Date.now() - at < REFRESH_MS) {
     try {
-      return (memo = parse(await old.clone().json()));
+      const cachedData = parse(await old.clone().json());
+      // 보관본이 6시간 안이어도 자료 자체가 30시간 넘게 묵었으면(수집이 막힌 동안의 옛 자료) 새로 받아 본다.
+      if (Date.now() - (Date.parse(cachedData.generatedAt) || 0) < STALE_MS) return (memo = cachedData);
     } catch {
       /* 깨진 캐시는 새로 받는다 */
     }
