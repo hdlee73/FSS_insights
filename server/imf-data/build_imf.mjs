@@ -70,3 +70,4 @@ items.sort((a, b) => b.date.localeCompare(a.date));
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, "imf.json"), JSON.stringify({ updated: new Date().toISOString(), source, items: items.slice(0, 200) }));
 console.log(`저장: ${source} ${Math.min(items.length, 200)}건, 최신 ${items[0].date} ${items[0].title}`);
+for (const x of items.slice(0, 25)) console.log(" ", x.date, "|", x.series, "|", x.title.slice(0, 90));
