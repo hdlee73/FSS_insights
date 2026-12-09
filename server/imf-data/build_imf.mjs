@@ -31,7 +31,7 @@ async function fromImf() {
 }
 
 async function fromCrossref() {
-  const api = "https://api.crossref.org/works?filter=prefix:10.5089&sort=issued&order=desc&rows=300&select=DOI,title,issued,URL,container-title,author,type";
+  const api = "https://api.crossref.org/works?filter=prefix:10.5089&sort=issued&order=desc&rows=1000&select=DOI,title,issued,URL,container-title,author,type";
   const res = await fetch(api, { headers: { "User-Agent": "imf-data-collector/1.0", Accept: "application/json" } });
   console.log("crossref:", res.status);
   if (!res.ok) throw new Error("crossref " + res.status);
@@ -43,9 +43,12 @@ async function fromCrossref() {
     const date = iso(w.issued?.["date-parts"]?.[0]);
     const url = w.URL || (w.DOI ? "https://doi.org/" + w.DOI : null);
     if (!title || !date || !url || date > today || seen.has(url)) continue;
+    // 국가 보고서·기술지원 보고서는 제목이 나라 이름뿐이라 금융 리포트로는 쓸모가 적어 뺀다.
+    const series = (w["container-title"] || [])[0] || "";
+    if (/country reports|technical assistance/i.test(series)) continue;
     seen.add(url);
     const authors = (w.author || []).map((a) => [a.given, a.family].filter(Boolean).join(" ") || a.name).filter(Boolean);
-    items.push({ title, url, date, author: authors.slice(0, 3).join(", ") || null, series: (w["container-title"] || [])[0] || null });
+    items.push({ title, url, date, author: authors.slice(0, 3).join(", ") || null, series: series || null });
   }
   if (!items.length) throw new Error("crossref 목록 없음");
   return items;
