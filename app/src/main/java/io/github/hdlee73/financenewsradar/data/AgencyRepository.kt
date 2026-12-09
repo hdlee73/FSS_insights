@@ -149,11 +149,11 @@ internal object AgencySources {
             jsRendered = true
         )
         AgencyId.IMF -> Source(
-            listUrl = { page, _ -> "https://www.imf.org/en/publications/search" + if (page > 1) "?page=$page" else "" },
-            // 해외 서버 접속을 막는 사이트라 처음부터 WebView(휴대폰 브라우저)로 읽는다.
-            customParser = { body, url -> HtmlListParser.extractImf(body, url) },
-            deepSearch = false,
-            jsRendered = true
+            // imf.org는 서버·휴대폰 모두 막는 일이 많아, GitHub Actions가 매일 모아 올리는 imf-data 브랜치의 imf.json을 읽는다(최근 200건).
+            listUrl = { _, _ -> "https://raw.githubusercontent.com/hdlee73/FSS_insights/imf-data/imf.json" },
+            customParser = { body, _ -> HtmlListParser.extractImfJson(body) },
+            pageable = false,
+            deepSearch = false
         )
         AgencyId.BIS -> Source(
             listUrl = { page, _ -> "https://www.bis.org/publications?page=${maxOf(0, page - 1)}" },

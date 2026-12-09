@@ -12,8 +12,6 @@ export const GROUPS = {
   RESEARCH: { label: "금융관련 리포트", noun: "보고서", addNoun: "연구소" },
 };
 
-const imfPattern = /\/en\/publications\/[^/?#]+\/issues\/(\d{4})\/(\d{2})\/(\d{2})\//i;
-
 /** 기관 목록(앱의 AgencyId와 같은 순서·이름). */
 export const AGENCIES = [
   {
@@ -116,19 +114,16 @@ export const AGENCIES = [
   {
     id: "IMF", label: "IMF", short: "IMF", group: "RESEARCH", noun: "보고서",
     home: "https://www.imf.org/en/publications/search",
-    // IMF 사이트는 해외 서버 접속을 막는 일이 있어, 못 읽으면 '사이트에서 보기'를 안내한다.
-    // 상세 주소가 /en/publications/<시리즈>/issues/2026/12/05/<제목> 꼴이라 날짜는 주소에서 읽는다.
+    // imf.org는 서버·웹의 직접 접속을 모두 막는다(403). 그래서 GitHub Actions(imf-data.yml)가 매일 모은 목록(imf-data 브랜치의 imf.json)을 읽는다.
     listUrl: (p) => "https://www.imf.org/en/publications/search" + (p > 1 ? `?page=${p}` : ""),
-    customParser: (body, url) => {
-      const seen = new Set();
-      return P.extract(body, url, imfPattern)
-        .map((x) => {
-          const m = imfPattern.exec(x.url);
-          return { ...x, date: x.date || (m ? `${m[1]}-${m[2]}-${m[3]}` : null) };
-        })
-        .filter((x) => x.date && x.title.length > 3 && !seen.has(x.url) && seen.add(x.url))
-        .sort(byDateDesc);
+    jsonList: async (p, s, q = "") => {
+      const res = await fetch("https://raw.githubusercontent.com/hdlee73/FSS_insights/imf-data/imf.json", { cache: "no-cache" });
+      if (!res.ok) throw new Error("IMF 목록 " + res.status);
+      const all = (await res.json()).items;
+      const items = q.trim() ? all.filter((x) => matches(x.title, q)) : all;
+      return items.slice((p - 1) * s, p * s).map((x) => ({ title: x.title, url: x.url, date: x.date, author: x.author || null }));
     },
+    pageSize: 20,
     deepSearch: false,
   },
   {

@@ -360,12 +360,4 @@ class HtmlListParserTest {
         assertEquals("https://www.bis.org/publications/working-paper-1404-term-structure-dollar-funding", result[0].url)
     }
 
-    @Test
-    fun imfDateComesFromUrl() {
-        val html = """<a href="/en/publications/wp/issues/2026/12/05/some-paper-title-123456">Some Paper Title</a>
-            <a href="/en/publications/search">Search</a>"""
-        val result = HtmlListParser.extractImf(html, "https://www.imf.org/en/publications/search")
-        assertEquals(1, result.size)
-        assertEquals(LocalDate.of(2026, 12, 5), result[0].date)
-    }
 }

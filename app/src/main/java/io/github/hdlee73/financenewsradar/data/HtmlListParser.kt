@@ -470,7 +470,18 @@ object HtmlListParser {
         return out.values.toList()
     }
 
-    private val imfDatePath = Regex("""(?i)/en/publications/[^/?#]+/issues/(\d{4})/(\d{2})/(\d{2})/""")
+    /** IMF 목록: imf.org가 접속을 막아 GitHub Actions(imf-data.yml)가 모은 imf.json({items:[{title,url,date,author}]})을 읽는다. */
+    fun extractImfJson(body: String): List<ParsedLink> {
+        val arr = runCatching { org.json.JSONObject(body).getJSONArray("items") }.getOrNull() ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val title = o.optString("title").trim()
+            val url = o.optString("url").trim()
+            val date = runCatching { LocalDate.parse(o.optString("date")) }.getOrNull()
+            if (title.isEmpty() || url.isEmpty() || date == null) null
+            else ParsedLink(title, url, date, o.optString("author").takeIf { it.isNotBlank() && it != "null" })
+        }
+    }
 
     /** IMF 목록: 상세 주소(/en/publications/<시리즈>/issues/2026/12/05/<제목>)에서 날짜를 읽는다. */
     fun extractImf(html: String, baseUrl: String): List<ParsedLink> {
