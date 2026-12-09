@@ -445,6 +445,44 @@ object HtmlListParser {
     private val fssCardLink = Regex("<a\\b[^>]*href\\s*=\\s*\"([^\"]*nttId=\\d+[^\"]*)\"[^>]*>(.*?)</a>", options)
     private val fssCardField = Regex("<dt[^>]*>(.*?)</dt>\\s*<dd[^>]*>(.*?)</dd>", options)
 
+    private val bisCard = Regex("""<a\b[^>]*href="([^"]+)"[^>]*class="card-link"[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+    private val bisHeading = Regex("""class="card-heading"[^>]*>([\s\S]*?)</h\d>""", RegexOption.IGNORE_CASE)
+    private val bisDate = Regex("""class="card-date[^"]*"[^>]*>([\s\S]*?)</span>""", RegexOption.IGNORE_CASE)
+    private val bisDateText = Regex("""(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})""")
+    private val monthNames = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+    /** BIS 간행물 목록의 카드(card-link)에서 제목과 날짜("06 Dec 2026")를 읽는다. 날짜 없는 메뉴 카드는 건너뛴다. */
+    fun extractBisCards(html: String, baseUrl: String): List<ParsedLink> {
+        val base = runCatching { URI(baseUrl) }.getOrNull() ?: return emptyList()
+        fun text(t: String) = compact(decodeEntities(t.replace(Regex("<[^>]+>"), " ")))
+        val out = LinkedHashMap<String, ParsedLink>()
+        for (m in bisCard.findAll(html)) {
+            val heading = bisHeading.find(m.groupValues[2])?.groupValues?.get(1) ?: continue
+            val d = bisDate.find(m.groupValues[2])?.let { bisDateText.find(text(it.groupValues[1])) } ?: continue
+            val month = monthNames.indexOf(d.groupValues[2].lowercase()) + 1
+            if (month == 0) continue
+            val date = runCatching { LocalDate.of(d.groupValues[3].toInt(), month, d.groupValues[1].toInt()) }.getOrNull() ?: continue
+            val url = runCatching { base.resolve(decodeEntities(m.groupValues[1]).trim()).toString() }.getOrNull() ?: continue
+            val title = text(heading)
+            if (title.isEmpty()) continue
+            out.putIfAbsent(url, ParsedLink(title, url, date))
+        }
+        return out.values.toList()
+    }
+
+    /** IMF 목록: imf.org가 접속을 막아 GitHub Actions(imf-data.yml)가 모은 imf.json({items:[{title,url,date,author}]})을 읽는다. */
+    fun extractImfJson(body: String): List<ParsedLink> {
+        val arr = runCatching { org.json.JSONObject(body).getJSONArray("items") }.getOrNull() ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val title = o.optString("title").trim()
+            val url = o.optString("url").trim()
+            val date = runCatching { LocalDate.parse(o.optString("date")) }.getOrNull()
+            if (title.isEmpty() || url.isEmpty() || date == null) null
+            else ParsedLink(title, url, date, o.optString("author").takeIf { it.isNotBlank() && it != "null" })
+        }
+    }
+
     /**
      * 금감원 게시판 가운데 카드형 목록(`structured-item`, 금융감독연구 자료실 등)에서 제목·저자·등록일을 읽는다.
      * 카드마다 `저자(소속)·연월·권호·등록일` 항목이 있다. 등록일(2026-10-30)을 날짜로 쓰고 저자는 그대로 둔다.

@@ -12,10 +12,6 @@ export const GROUPS = {
   RESEARCH: { label: "금융관련 리포트", noun: "보고서", addNoun: "연구소" },
 };
 
-// BIS가 2025년께 사이트를 개편해 옛 RSS(/doclist/bcbspubls.rss)와 /bcbs/publications.htm은 없어졌다.
-// 지금은 /committees/bcbs/publications 의 카드 목록(?page=0부터)을 읽는다. 상세 주소는 /publications/202610-... 꼴이다.
-const bcbsPattern = /\/publications\/\d{6}-[^/?#"\s]+/i;
-
 /** 기관 목록(앱의 AgencyId와 같은 순서·이름). */
 export const AGENCIES = [
   {
@@ -116,11 +112,34 @@ export const AGENCIES = [
     requireDate: true, deepSearch: false, pageSize: 20,
   },
   {
+    id: "IMF", label: "IMF", short: "IMF", group: "RESEARCH", noun: "보고서",
+    home: "https://www.imf.org/en/publications/search",
+    // imf.org는 서버·웹의 직접 접속을 모두 막는다(403). 그래서 GitHub Actions(imf-data.yml)가 매일 모은 목록(imf-data 브랜치의 imf.json)을 읽는다.
+    listUrl: (p) => "https://www.imf.org/en/publications/search" + (p > 1 ? `?page=${p}` : ""),
+    jsonList: async (p, s, q = "") => {
+      const res = await fetch("https://raw.githubusercontent.com/hdlee73/FSS_insights/imf-data/imf.json", { cache: "no-cache" });
+      if (!res.ok) throw new Error("IMF 목록 " + res.status);
+      const all = (await res.json()).items;
+      const items = q.trim() ? all.filter((x) => matches(x.title, q)) : all;
+      return items.slice((p - 1) * s, p * s).map((x) => ({ title: x.title, url: x.url, date: x.date, author: x.author || null }));
+    },
+    pageSize: 20,
+    deepSearch: false,
+  },
+  {
     id: "IOSCO", label: "IOSCO", short: "IOSCO", group: "RESEARCH", noun: "보고서",
     home: "https://www.iosco.org/publications/?subsection=public_reports",
     listUrl: (p) => "https://www.iosco.org/publications/?subsection=public_reports" + (p > 1 ? `&page=${p}` : ""),
     searchUrl: (q, p) => `https://www.iosco.org/publications/?subsection=public_reports&keywords=${enc(q)}&keywordsTitle=on` + (p > 1 ? `&page=${p}` : ""),
     linkPattern: /pubdocs\/pdf\/IOSCOPD\d+\.pdf/i,
+  },
+  {
+    id: "BIS", label: "BIS(국제결제은행)", short: "BIS", group: "RESEARCH", noun: "보고서",
+    home: "https://www.bis.org/publications",
+    listUrl: (p) => `https://www.bis.org/publications?page=${Math.max(0, p - 1)}`,
+    // 카드(card-link)마다 분류·날짜(06 Dec 2026)·제목이 들어 있다. '저자·분류 목록' 같은 메뉴 카드는 날짜가 없어 걸러진다.
+    customParser: (body, url) => parseBisCards(body, url),
+    deepSearch: false,
   },
   {
     id: "FSB", label: "FSB", short: "FSB", group: "RESEARCH", noun: "보고서",
@@ -133,13 +152,6 @@ export const AGENCIES = [
         .flatMap((chunk) => P.extract(P.abbreviateMonths(chunk), url, /\/20\d{2}\/\d{2}\/[^/?#]+/))
         .filter((x) => x.date && !seen.has(x.url) && seen.add(x.url));
     },
-    deepSearch: false,
-  },
-  {
-    id: "BCBS", label: "바젤은행감독위원회(BIS)", short: "BCBS", group: "RESEARCH", noun: "보고서",
-    home: "https://www.bis.org/committees/bcbs/publications",
-    listUrl: (p) => `https://www.bis.org/committees/bcbs/publications?page=${Math.max(0, p - 1)}`,
-    customParser: (body, url) => P.extractCards(body, url, bcbsPattern).filter((x) => x.date).sort(byDateDesc),
     deepSearch: false,
   },
   {
@@ -176,6 +188,30 @@ export const AGENCIES = [
 ].map((a) => ({ pageable: true, pageSize: 10, deepSearch: true, ...a }));
 
 export const agencyById = (id) => AGENCIES.find((a) => a.id === id);
+
+/** BIS 간행물 목록(카드)에서 제목·날짜를 읽는다. 날짜는 "06 Dec 2026". */
+function parseBisCards(body, baseUrl) {
+  const out = [];
+  const seen = new Set();
+  const re = /<a\b[^>]*href="([^"]+)"[^>]*class="card-link"[^>]*>([\s\S]*?)<\/a>/gi;
+  const text = (t) => P.compact(P.decodeEntities(String(t || "").replace(/<[^>]+>/g, " ")));
+  for (const m of String(body).matchAll(re)) {
+    const heading = /class="card-heading"[^>]*>([\s\S]*?)<\/h\d>/i.exec(m[2]);
+    const dateText = /class="card-date[^"]*"[^>]*>([\s\S]*?)<\/span>/i.exec(m[2]);
+    const d = dateText && /(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})/.exec(text(dateText[1]));
+    const mon = d && ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(d[2].toLowerCase()) + 1;
+    if (!heading || !d || !mon) continue;
+    const url = new URL(m[1].replace(/&amp;/g, "&"), baseUrl).href;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    out.push({
+      title: text(heading[1]), url,
+      date: `${d[3]}-${String(mon).padStart(2, "0")}-${d[1].padStart(2, "0")}`,
+      author: null,
+    });
+  }
+  return out;
+}
 
 function safe(f) {
   try {

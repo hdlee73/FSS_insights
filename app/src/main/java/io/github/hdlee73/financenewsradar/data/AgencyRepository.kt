@@ -48,10 +48,6 @@ internal object AgencySources {
         val fallback: Source? = null
     )
 
-    // BIS가 사이트를 개편해 옛 RSS(/doclist/bcbspubls.rss)와 /bcbs/publications.htm은 없어졌다.
-    // 지금은 /committees/bcbs/publications 의 카드 목록(?page=0부터)을 읽고, 상세 주소는 /publications/202610-... 꼴이다.
-    private val bcbsPattern = Regex("""(?i)/publications/\d{6}-[^/?#"\s]+""")
-
     private val masPattern = Regex("""(?i)/publications/[A-Za-z0-9-]+/(\d{4}/)?[A-Za-z0-9][A-Za-z0-9-]{5,}""")
 
     private fun enc(text: String) = URLEncoder.encode(text, StandardCharsets.UTF_8.toString())
@@ -144,13 +140,6 @@ internal object AgencySources {
         AgencyId.CUSTOM, AgencyId.CUSTOM_PRESS -> error("사용자가 추가한 기관은 별도 경로로 읽습니다.")
         // 아래 세 곳은 목록을 자바스크립트로 그리거나 일반 요청을 막는 일이 있어 처음부터 WebView(쿠키 허용)로 읽는다.
         // 링크 패턴을 틀리게 짚어도 목록이 나오도록 genericFallback을 켜 둔다.
-        AgencyId.BCBS -> Source(
-            listUrl = { page, _ -> "https://www.bis.org/committees/bcbs/publications?page=${maxOf(0, page - 1)}" },
-            // 카드: 분류 · 날짜 · 제목 · 설명 중 제목과 날짜를 읽는다.
-            customParser = { body, url -> HtmlListParser.extractCards(body, url, bcbsPattern).filter { it.date != null }.sortedByDescending { it.date } },
-            deepSearch = false,
-            jsRendered = true
-        )
         AgencyId.MAS -> Source(
             listUrl = { _, _ -> "https://www.mas.gov.sg/publications" },
             // 카드의 제목과 'Published Date'를 읽는다.
@@ -158,6 +147,18 @@ internal object AgencySources {
             pageable = false,
             deepSearch = false,
             jsRendered = true
+        )
+        AgencyId.IMF -> Source(
+            // imf.org는 서버·휴대폰 모두 막는 일이 많아, GitHub Actions가 매일 모아 올리는 imf-data 브랜치의 imf.json을 읽는다(최근 200건).
+            listUrl = { _, _ -> "https://raw.githubusercontent.com/hdlee73/FSS_insights/imf-data/imf.json" },
+            customParser = { body, _ -> HtmlListParser.extractImfJson(body) },
+            pageable = false,
+            deepSearch = false
+        )
+        AgencyId.BIS -> Source(
+            listUrl = { page, _ -> "https://www.bis.org/publications?page=${maxOf(0, page - 1)}" },
+            customParser = { body, url -> HtmlListParser.extractBisCards(body, url).sortedByDescending { it.date } },
+            deepSearch = false
         )
         AgencyId.IOSCO -> Source(
             listUrl = { page, _ -> "https://www.iosco.org/publications/?subsection=public_reports" + if (page > 1) "&page=$page" else "" },
@@ -180,7 +181,7 @@ internal object AgencySources {
             AgencyId.KCMI -> "https://www.kcmi.re.kr/report/report_list"
             AgencyId.KIF -> "https://www.kif.re.kr/kif4/publication/pub_list?mid=10"
             AgencyId.IOSCO -> "https://www.iosco.org/publications/?subsection=public_reports"
-            AgencyId.BCBS -> "https://www.bis.org/publications"
+            AgencyId.BIS -> "https://www.bis.org/publications"
             AgencyId.MAS -> "https://www.mas.gov.sg/publications"
             AgencyId.CUSTOM, AgencyId.CUSTOM_PRESS -> "https://www.google.com/search?q=$q"
             else -> agency.homeUrl

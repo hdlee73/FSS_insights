@@ -133,7 +133,7 @@ function rawQuote(sym) {
     const url = `https://m.stock.naver.com/api/index/${name}/basic`;
     // basic 은 1분 단위로만 갱신되므로, 초 단위로 갱신되는 NAVER 실시간(polling) 주소를 먼저 쓰고 안 되면 basic 으로 되돌아간다.
     const live = () => naverQuote(`https://polling.finance.naver.com/api/realtime/domestic/index/${name}`, true);
-    return live().catch(() => naverQuote(url)).catch(() => naverQuote(url)).catch((e) => {
+    return live().then(regularOnly).catch(() => naverQuote(url).then(regularOnly)).catch(() => naverQuote(url).then(regularOnly)).catch((e) => {
       const prev = newest.get(sym);
       if (prev && prev.source === "NAVER") return prev;
       return yahooQuote(sym);
@@ -141,6 +141,17 @@ function rawQuote(sym) {
   }
   if (KR.test(sym)) return naverQuote(`https://m.stock.naver.com/api/stock/${sym.slice(0, 6)}/basic`).catch(() => yahooQuote(sym));
   return yahooQuote(sym);
+}
+
+/**
+ * 지수 등락은 정규장(09:00~) 기준이다. 개장 전(NXT 프리마켓 08:00~) 체결 시각의 값이 오면 등락을 0으로 두어(전일 종가 그대로) 보여 준다.
+ * 시세 기준 시각(at)이 오늘 09:00(KST) 이전이면 정규장 값이 아니다.
+ */
+function regularOnly(q) {
+  if (!(q.at > 0)) return q;
+  const kst = new Date(q.at + 9 * 3600_000);
+  const hhmm = kst.getUTCHours() * 100 + kst.getUTCMinutes();
+  return hhmm < 900 ? { ...q, price: q.previous } : q;
 }
 
 /**

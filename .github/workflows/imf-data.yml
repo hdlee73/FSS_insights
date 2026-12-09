@@ -1,0 +1,44 @@
+name: IMF data
+
+# IMF 간행물 최신 목록을 매일 모아 imf-data 브랜치에 imf.json 으로 올린다(imf.org 가 Worker·웹 직접 접속을 막아서).
+# 웹·앱은 이 파일을 읽어 금융관련 리포트의 IMF 탭을 채운다. 브랜치는 매번 새로 만들어 강제로 덮는다(이력 없음).
+on:
+  schedule:
+    - cron: "0 21 * * *"   # 매일 06:00 KST
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "server/imf-data/**"
+      - ".github/workflows/imf-data.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: imf-data
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Collect
+        run: node server/imf-data/build_imf.mjs out
+      - name: Publish to imf-data branch
+        if: github.event_name != 'pull_request'
+        run: |
+          set -e
+          git config user.name "imf-data-bot"
+          git config user.email "noreply@github.com"
+          rm -rf /tmp/pub && mkdir /tmp/pub && cp out/imf.json /tmp/pub/
+          git checkout --orphan imf-data
+          git rm -rf . >/dev/null 2>&1 || true
+          cp /tmp/pub/imf.json .
+          git add imf.json
+          git commit -m "data: $(date -u +%F)"
+          git push -f origin imf-data
