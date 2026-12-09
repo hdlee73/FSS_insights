@@ -483,16 +483,6 @@ object HtmlListParser {
         }
     }
 
-    /** IMF 목록: 상세 주소(/en/publications/<시리즈>/issues/2026/12/05/<제목>)에서 날짜를 읽는다. */
-    fun extractImf(html: String, baseUrl: String): List<ParsedLink> {
-        val seen = HashSet<String>()
-        return extract(html, baseUrl, imfDatePath).mapNotNull { x ->
-            val m = imfDatePath.find(x.url) ?: return@mapNotNull null
-            val date = x.date ?: runCatching { LocalDate.of(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt()) }.getOrNull()
-            if (date == null || x.title.length <= 3 || !seen.add(x.url)) null else x.copy(date = date)
-        }.sortedByDescending { it.date }
-    }
-
     /**
      * 금감원 게시판 가운데 카드형 목록(`structured-item`, 금융감독연구 자료실 등)에서 제목·저자·등록일을 읽는다.
      * 카드마다 `저자(소속)·연월·권호·등록일` 항목이 있다. 등록일(2026-10-30)을 날짜로 쓰고 저자는 그대로 둔다.
