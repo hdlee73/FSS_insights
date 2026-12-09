@@ -9,7 +9,7 @@ const WEB_PATHS = /^\/(news|law|dart|fisis|stats|library|fetch|heatmap|notices|f
 
 // /fetch 가 대신 읽어 줄 수 있는 사이트(앱이 기기에서 직접 읽던 곳). 이 밖의 주소는 거절한다.
 const FETCH_HOSTS = [
-  "fss.or.kr", "fsc.go.kr", "kcmi.re.kr", "kif.re.kr", "iosco.org", "bis.org", "fsb.org", "esma.europa.eu",
+  "fss.or.kr", "fsc.go.kr", "kcmi.re.kr", "kif.re.kr", "imf.org", "iosco.org", "bis.org", "fsb.org", "esma.europa.eu",
   "sec.gov", "mas.gov.sg", "bok.or.kr", "mofe.go.kr", "moef.go.kr", "stock.naver.com", "finance.naver.com",
   "finance.yahoo.com", "kofia.or.kr", "kofiabond.or.kr", "krx.co.kr",
   "news.google.com", // 뉴스검색: 네이버가 안 될 때 대신 쓰는 Google 뉴스 RSS

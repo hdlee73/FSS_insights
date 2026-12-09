@@ -159,6 +159,18 @@ internal object AgencySources {
             deepSearch = false,
             jsRendered = true
         )
+        AgencyId.IMF -> Source(
+            listUrl = { page, _ -> "https://www.imf.org/en/publications/search" + if (page > 1) "?page=$page" else "" },
+            // 해외 서버 접속을 막는 사이트라 처음부터 WebView(휴대폰 브라우저)로 읽는다.
+            customParser = { body, url -> HtmlListParser.extractImf(body, url) },
+            deepSearch = false,
+            jsRendered = true
+        )
+        AgencyId.BIS -> Source(
+            listUrl = { page, _ -> "https://www.bis.org/publications?page=${maxOf(0, page - 1)}" },
+            customParser = { body, url -> HtmlListParser.extractBisCards(body, url).sortedByDescending { it.date } },
+            deepSearch = false
+        )
         AgencyId.IOSCO -> Source(
             listUrl = { page, _ -> "https://www.iosco.org/publications/?subsection=public_reports" + if (page > 1) "&page=$page" else "" },
             searchUrl = { q, page ->
@@ -180,7 +192,8 @@ internal object AgencySources {
             AgencyId.KCMI -> "https://www.kcmi.re.kr/report/report_list"
             AgencyId.KIF -> "https://www.kif.re.kr/kif4/publication/pub_list?mid=10"
             AgencyId.IOSCO -> "https://www.iosco.org/publications/?subsection=public_reports"
-            AgencyId.BCBS -> "https://www.bis.org/publications"
+            AgencyId.BIS -> "https://www.bis.org/publications"
+            AgencyId.BCBS -> "https://www.bis.org/committees/bcbs/publications"
             AgencyId.MAS -> "https://www.mas.gov.sg/publications"
             AgencyId.CUSTOM, AgencyId.CUSTOM_PRESS -> "https://www.google.com/search?q=$q"
             else -> agency.homeUrl

@@ -344,4 +344,28 @@ class HtmlListParserTest {
         assertEquals("무형자산의 부상과 생산요소의 배분 효율성", result[0].title)
         assertEquals(LocalDate.of(2026, 7, 27), result[0].date)
     }
+
+    @Test
+    fun bisCardsReadTitleAndDate() {
+        val html = """
+            <a href="/publications/authors" class="card-link"><div class="card-body"><h5 class="card-heading">Authors</h5></div></a>
+            <a href="/publications/working-paper-1404-term-structure-dollar-funding" class="card-link"><div class="card"><div class="card-header">
+            <span class="card-date fs-sm">04 Dec 2026</span></div><h5 class="card-heading">The term structure of dollar funding</h5>
+            <div class="card-author"><a class="fs-sm card-author__link" href="/author/x">X</a></div></div></a>
+        """
+        val result = HtmlListParser.extractBisCards(html, "https://www.bis.org/publications")
+        assertEquals(1, result.size)
+        assertEquals("The term structure of dollar funding", result[0].title)
+        assertEquals(LocalDate.of(2026, 12, 4), result[0].date)
+        assertEquals("https://www.bis.org/publications/working-paper-1404-term-structure-dollar-funding", result[0].url)
+    }
+
+    @Test
+    fun imfDateComesFromUrl() {
+        val html = """<a href="/en/publications/wp/issues/2026/12/05/some-paper-title-123456">Some Paper Title</a>
+            <a href="/en/publications/search">Search</a>"""
+        val result = HtmlListParser.extractImf(html, "https://www.imf.org/en/publications/search")
+        assertEquals(1, result.size)
+        assertEquals(LocalDate.of(2026, 12, 5), result[0].date)
+    }
 }

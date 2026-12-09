@@ -81,7 +81,7 @@ class ReleasesViewModel(application: Application) : AndroidViewModel(application
     /** 이제 기본 탭인 BCBS·FCA·MAS를 이전에 직접 추가해 둔 항목은 중복되지 않도록 목록에서 뺀다. */
     private fun loadInstitutesMigrated(): List<CustomInstitute> {
         val saved = settingsStore.loadInstitutes()
-        val builtIn = listOf("bis.org", "fca.org.uk", "mas.gov.sg")
+        val builtIn = listOf("bis.org", "imf.org", "fca.org.uk", "mas.gov.sg")
         val kept = saved.filterNot { inst ->
             val host = runCatching { java.net.URI(inst.url).host }.getOrNull().orEmpty().lowercase()
             builtIn.any { host == it || host.endsWith(".$it") }

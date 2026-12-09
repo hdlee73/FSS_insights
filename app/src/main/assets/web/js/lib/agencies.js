@@ -16,6 +16,8 @@ export const GROUPS = {
 // 지금은 /committees/bcbs/publications 의 카드 목록(?page=0부터)을 읽는다. 상세 주소는 /publications/202610-... 꼴이다.
 const bcbsPattern = /\/publications\/\d{6}-[^/?#"\s]+/i;
 
+const imfPattern = /\/en\/publications\/[^/?#]+\/issues\/(\d{4})\/(\d{2})\/(\d{2})\//i;
+
 /** 기관 목록(앱의 AgencyId와 같은 순서·이름). */
 export const AGENCIES = [
   {
@@ -116,11 +118,37 @@ export const AGENCIES = [
     requireDate: true, deepSearch: false, pageSize: 20,
   },
   {
+    id: "IMF", label: "IMF", short: "IMF", group: "RESEARCH", noun: "보고서",
+    home: "https://www.imf.org/en/publications/search",
+    // IMF 사이트는 해외 서버 접속을 막는 일이 있어, 못 읽으면 '사이트에서 보기'를 안내한다.
+    // 상세 주소가 /en/publications/<시리즈>/issues/2026/12/05/<제목> 꼴이라 날짜는 주소에서 읽는다.
+    listUrl: (p) => "https://www.imf.org/en/publications/search" + (p > 1 ? `?page=${p}` : ""),
+    customParser: (body, url) => {
+      const seen = new Set();
+      return P.extract(body, url, imfPattern)
+        .map((x) => {
+          const m = imfPattern.exec(x.url);
+          return { ...x, date: x.date || (m ? `${m[1]}-${m[2]}-${m[3]}` : null) };
+        })
+        .filter((x) => x.date && x.title.length > 3 && !seen.has(x.url) && seen.add(x.url))
+        .sort(byDateDesc);
+    },
+    deepSearch: false,
+  },
+  {
     id: "IOSCO", label: "IOSCO", short: "IOSCO", group: "RESEARCH", noun: "보고서",
     home: "https://www.iosco.org/publications/?subsection=public_reports",
     listUrl: (p) => "https://www.iosco.org/publications/?subsection=public_reports" + (p > 1 ? `&page=${p}` : ""),
     searchUrl: (q, p) => `https://www.iosco.org/publications/?subsection=public_reports&keywords=${enc(q)}&keywordsTitle=on` + (p > 1 ? `&page=${p}` : ""),
     linkPattern: /pubdocs\/pdf\/IOSCOPD\d+\.pdf/i,
+  },
+  {
+    id: "BIS", label: "BIS(국제결제은행)", short: "BIS", group: "RESEARCH", noun: "보고서",
+    home: "https://www.bis.org/publications",
+    listUrl: (p) => `https://www.bis.org/publications?page=${Math.max(0, p - 1)}`,
+    // 카드(card-link)마다 분류·날짜(06 Dec 2026)·제목이 들어 있다. '저자·분류 목록' 같은 메뉴 카드는 날짜가 없어 걸러진다.
+    customParser: (body, url) => parseBisCards(body, url),
+    deepSearch: false,
   },
   {
     id: "FSB", label: "FSB", short: "FSB", group: "RESEARCH", noun: "보고서",
@@ -136,7 +164,7 @@ export const AGENCIES = [
     deepSearch: false,
   },
   {
-    id: "BCBS", label: "바젤은행감독위원회(BIS)", short: "BCBS", group: "RESEARCH", noun: "보고서",
+    id: "BCBS", label: "바젤은행감독위원회(BCBS)", short: "BCBS", group: "RESEARCH", noun: "보고서",
     home: "https://www.bis.org/committees/bcbs/publications",
     listUrl: (p) => `https://www.bis.org/committees/bcbs/publications?page=${Math.max(0, p - 1)}`,
     customParser: (body, url) => P.extractCards(body, url, bcbsPattern).filter((x) => x.date).sort(byDateDesc),
@@ -176,6 +204,30 @@ export const AGENCIES = [
 ].map((a) => ({ pageable: true, pageSize: 10, deepSearch: true, ...a }));
 
 export const agencyById = (id) => AGENCIES.find((a) => a.id === id);
+
+/** BIS 간행물 목록(카드)에서 제목·날짜를 읽는다. 날짜는 "06 Dec 2026". */
+function parseBisCards(body, baseUrl) {
+  const out = [];
+  const seen = new Set();
+  const re = /<a\b[^>]*href="([^"]+)"[^>]*class="card-link"[^>]*>([\s\S]*?)<\/a>/gi;
+  const text = (t) => P.compact(P.decodeEntities(String(t || "").replace(/<[^>]+>/g, " ")));
+  for (const m of String(body).matchAll(re)) {
+    const heading = /class="card-heading"[^>]*>([\s\S]*?)<\/h\d>/i.exec(m[2]);
+    const dateText = /class="card-date[^"]*"[^>]*>([\s\S]*?)<\/span>/i.exec(m[2]);
+    const d = dateText && /(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})/.exec(text(dateText[1]));
+    const mon = d && ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(d[2].toLowerCase()) + 1;
+    if (!heading || !d || !mon) continue;
+    const url = new URL(m[1].replace(/&amp;/g, "&"), baseUrl).href;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    out.push({
+      title: text(heading[1]), url,
+      date: `${d[3]}-${String(mon).padStart(2, "0")}-${d[1].padStart(2, "0")}`,
+      author: null,
+    });
+  }
+  return out;
+}
 
 function safe(f) {
   try {
