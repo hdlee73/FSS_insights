@@ -12,10 +12,6 @@ export const GROUPS = {
   RESEARCH: { label: "금융관련 리포트", noun: "보고서", addNoun: "연구소" },
 };
 
-// BIS가 2025년께 사이트를 개편해 옛 RSS(/doclist/bcbspubls.rss)와 /bcbs/publications.htm은 없어졌다.
-// 지금은 /committees/bcbs/publications 의 카드 목록(?page=0부터)을 읽는다. 상세 주소는 /publications/202610-... 꼴이다.
-const bcbsPattern = /\/publications\/\d{6}-[^/?#"\s]+/i;
-
 const imfPattern = /\/en\/publications\/[^/?#]+\/issues\/(\d{4})\/(\d{2})\/(\d{2})\//i;
 
 /** 기관 목록(앱의 AgencyId와 같은 순서·이름). */
@@ -161,13 +157,6 @@ export const AGENCIES = [
         .flatMap((chunk) => P.extract(P.abbreviateMonths(chunk), url, /\/20\d{2}\/\d{2}\/[^/?#]+/))
         .filter((x) => x.date && !seen.has(x.url) && seen.add(x.url));
     },
-    deepSearch: false,
-  },
-  {
-    id: "BCBS", label: "바젤은행감독위원회(BCBS)", short: "BCBS", group: "RESEARCH", noun: "보고서",
-    home: "https://www.bis.org/committees/bcbs/publications",
-    listUrl: (p) => `https://www.bis.org/committees/bcbs/publications?page=${Math.max(0, p - 1)}`,
-    customParser: (body, url) => P.extractCards(body, url, bcbsPattern).filter((x) => x.date).sort(byDateDesc),
     deepSearch: false,
   },
   {

@@ -22,7 +22,6 @@ enum class AgencyId(val label: String, val shortLabel: String, val group: Agency
     IOSCO("IOSCO", "IOSCO", AgencyGroup.RESEARCH, "https://www.iosco.org/publications/?subsection=public_reports", "보고서"),
     BIS("BIS(국제결제은행)", "BIS", AgencyGroup.RESEARCH, "https://www.bis.org/publications", "보고서"),
     FSB("FSB", "FSB", AgencyGroup.RESEARCH, "https://www.fsb.org/publications/", "보고서"),
-    BCBS("바젤은행감독위원회(BCBS)", "BCBS", AgencyGroup.RESEARCH, "https://www.bis.org/publications", "보고서"),
     ESMA("ESMA", "ESMA", AgencyGroup.RESEARCH, "https://www.esma.europa.eu/databases-library/esma-library", "보고서"),
     MAS("싱가포르 통화청", "MAS", AgencyGroup.RESEARCH, "https://www.mas.gov.sg/publications", "보고서"),
     /** 사용자가 직접 추가한 연구소(이름·주소는 [CustomInstitute]). */
