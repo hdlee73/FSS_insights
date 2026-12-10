@@ -144,5 +144,13 @@ if (!built) {
   console.log("만든 권역이 없어 기존 파일을 그대로 둡니다.");
   process.exit(0);
 }
-writeFileSync(OUT, JSON.stringify(data));
-console.log(`fisis-data.json 저장 완료(${built}개 권역)`);
+// 매일 도는 Fisis data 워크플로: 회사별 총자산·기준월만 따로 저장해 fisis-data 브랜치에 올린다(서버가 배포 때 고정된 값 대신 이 값을 읽는다).
+if (process.env.FISIS_ASSETS_OUT) {
+  const sectors = {};
+  for (const [s, v] of Object.entries(data.sectors)) if (v && v.assets) sectors[s] = v.assets;
+  writeFileSync(process.env.FISIS_ASSETS_OUT, JSON.stringify({ builtAt: data.builtAt, sectors }));
+  console.log(`fisis-assets 저장 완료(${Object.keys(sectors).length}개 권역)`);
+} else {
+  writeFileSync(OUT, JSON.stringify(data));
+  console.log(`fisis-data.json 저장 완료(${built}개 권역)`);
+}

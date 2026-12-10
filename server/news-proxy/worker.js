@@ -679,6 +679,19 @@ const memoInflight = new Map();
 
 const fisisCall = (env, name, params) => fisisFetch(env.FISIS_API_KEY, name, params);
 
+const FRESH_ASSETS_URL = "https://raw.githubusercontent.com/hdlee73/FSS_insights/fisis-data/fisis-assets.json";
+async function freshAssets() {
+  try {
+    return await memo("fisis-assets", 3600, async () => {
+      const r = await fetch(FRESH_ASSETS_URL, { cf: { cacheTtl: 1800 } });
+      if (!r.ok) throw new Error(`fisis-assets ${r.status}`);
+      return (await r.json()).sectors || {};
+    });
+  } catch {
+    return {};
+  }
+}
+
 async function fisis(url, env) {
   const action = url.pathname.slice("/fisis/".length);
   const sector = url.searchParams.get("sector") || "";
@@ -698,6 +711,9 @@ async function fisis(url, env) {
   if (action === "ranking") {
     const assets = {};
     for (const p of ready) for (const [code, v] of Object.entries(p.data.assets || {})) assets[code] = { value: v[0], month: v[1], unit: v[2] };
+    // 배포 때 고정된 값보다 매일 새로 모은 값(fisis-data 브랜치)이 더 최근이면 그 값을 쓴다. 못 읽으면 배포 때 값 그대로.
+    const fresh = await freshAssets();
+    for (const sec of Object.values(fresh)) for (const [code, v] of Object.entries(sec || {})) if (assets[code] && Array.isArray(v) && String(v[1]) >= String(assets[code].month) && Number.isFinite(v[0])) assets[code] = { value: v[0], month: v[1], unit: v[2] };
     return json({ assets, next: null, total: ready.reduce((n, p) => n + p.data.companies.length, 0), ranked: ready.length > 0 });
   }
   if (action === "spec") return json(Object.fromEntries(ready.map((p) => [p.sector, p.data.spec]))); // 어떤 통계표·계정을 쓰는지 확인용
