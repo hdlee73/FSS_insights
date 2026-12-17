@@ -31,9 +31,9 @@ const bustUntil = new Map();
 const bustTried = new Map();
 const bustOn = (sym) => (bustUntil.get(sym) || 0) > Date.now();
 
-async function yahooChart(sym, range, interval = "1d", bust = bustOn(sym)) {
+async function yahooChart(sym, range, interval = "1d", bust = bustOn(sym), hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]) {
   let last;
-  for (const host of ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]) {
+  for (const host of hosts) {
     try {
       const root = await json(`https://${host}/v8/finance/chart/${encodeURIComponent(sym)}?range=${range}&interval=${interval}`, bust);
       const r = root?.chart?.result?.[0];
@@ -69,14 +69,15 @@ async function yahooQuote(sym) {
   const at0 = (chart.meta?.regularMarketTime || 0) * 1000;
   if (at0 && Date.now() - at0 > STALE_MS && !bustOn(sym) && Date.now() - (bustTried.get(sym) || 0) > 60_000) {
     bustTried.set(sym, Date.now());
-    try {
-      const fresh = await yahooChart(sym, "5d", iv, true);
-      if ((fresh.meta?.regularMarketTime || 0) * 1000 > at0 + 60_000) {
-        chart = fresh;
-        bustUntil.set(sym, Date.now() + 5 * 60_000);
-      }
-    } catch {
-      /* 원래 값을 그대로 쓴다 */
+    // 야후 서버(query1/query2)마다 갱신 시점이 달라 한쪽만 하루 전 값을 줄 때가 있다(S&P 500 제보). 두 곳·저장소 우회까지 모두 받아 가장 최신 값을 쓴다.
+    const stamp = (c) => (c?.meta?.regularMarketTime || 0) * 1000;
+    const tries = [["query2.finance.yahoo.com", false], ["query1.finance.yahoo.com", true], ["query2.finance.yahoo.com", true]];
+    const got = await Promise.allSettled(tries.map(([h, b]) => yahooChart(sym, "5d", iv, b, [h])));
+    let best = chart;
+    for (const g of got) if (g.status === "fulfilled" && stamp(g.value) > stamp(best)) best = g.value;
+    if (stamp(best) > at0 + 60_000) {
+      chart = best;
+      bustUntil.set(sym, Date.now() + 5 * 60_000);
     }
   }
   const meta = chart.meta || {};

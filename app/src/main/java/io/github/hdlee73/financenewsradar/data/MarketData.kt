@@ -556,9 +556,9 @@ class MarketClient(private val context: Context) {
         return Quote(price, previous, tradeTime(o.optString("localTradedAt")), o.optString("marketStatus"))
     }
 
-    private fun yahooChart(symbol: String, range: String, interval: String = "1d"): JSONObject {
+    private fun yahooChart(symbol: String, range: String, interval: String = "1d", hosts: List<String> = listOf("query1.finance.yahoo.com", "query2.finance.yahoo.com")): JSONObject {
         var last: Exception? = null
-        for (host in listOf("query1.finance.yahoo.com", "query2.finance.yahoo.com")) {
+        for (host in hosts) {
             try {
                 val root = JSONObject(get("https://$host/v8/finance/chart/${enc(symbol)}?range=$range&interval=$interval"))
                 val result = root.getJSONObject("chart").optJSONArray("result")
@@ -575,7 +575,16 @@ class MarketClient(private val context: Context) {
     private fun yahooQuote(symbol: String): Quote {
         // 선물(=F)은 일봉에 진행 중인 오늘 봉이 비어 와서 전일 종가를 이틀 전 종가로 잘못 잡는다. 5분봉 응답은 직전 거래일 정산가(previousClose)를 함께 주므로 그것을 쓴다.
         val future = symbol.endsWith("=F")
-        val chart = yahooChart(symbol, "5d", if (future) "5m" else "1d")
+        val iv = if (future) "5m" else "1d"
+        var chart = yahooChart(symbol, "5d", iv)
+        // 야후 서버(query1/query2)마다 갱신 시점이 달라 한쪽만 하루 전 값을 줄 때가 있다(S&P 500 제보). 기준 시각이 20분 넘게 오래됐으면 두 곳을 모두 받아 가장 최신 값을 쓴다.
+        fun stamp(c: JSONObject) = c.optJSONObject("meta")?.optLong("regularMarketTime", 0) ?: 0L
+        if (stamp(chart) > 0 && System.currentTimeMillis() / 1000 - stamp(chart) > 20 * 60) {
+            for (host in listOf("query2.finance.yahoo.com", "query1.finance.yahoo.com")) {
+                val other = runCatching { yahooChart(symbol, "5d", iv, listOf(host)) }.getOrNull() ?: continue
+                if (stamp(other) > stamp(chart)) chart = other
+            }
+        }
         val meta = chart.getJSONObject("meta")
         val price = meta.getDouble("regularMarketPrice")
         if (!price.isFinite() || price <= 0) error("유효한 가격 없음")
