@@ -61,6 +61,10 @@ jobs:
           assert len(it) > 900, 'too few items'
           print(collections.Counter(x.get('result') or '-' for x in it))
           PY
+      - name: Build tips.json (금융꿀팁 목록)
+        # 실패해도 분쟁조정 자료 게시는 막지 않는다(웹은 tips.json이 없으면 앱에 든 자료를 쓴다).
+        continue-on-error: true
+        run: python3 server/consumer-data/build_tips.py tips.json
       - name: Save attachment cache
         if: always()
         uses: actions/cache/save@v4
@@ -82,6 +86,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
           cp ../disputes.json .
+          [ -f ../tips.json ] && cp ../tips.json . || true
           cat > README.md <<'EOF'
           # FSS Insights 분쟁조정 자료
 
@@ -89,6 +94,7 @@ jobs:
           자동으로 모아 요약·정리한 파일입니다. 참고용이며 원문과 다를 수 있습니다. 이 브랜치는 매번 새로 덮어씁니다.
           EOF
           git add disputes.json README.md
+          [ -f tips.json ] && git add tips.json || true
           git commit -q -m "분쟁조정 자료 갱신 $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:consumer-data
           echo "disputes.json $(du -h disputes.json | cut -f1) 게시" >> "$GITHUB_STEP_SUMMARY"

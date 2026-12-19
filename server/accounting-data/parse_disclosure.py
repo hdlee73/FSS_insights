@@ -247,6 +247,8 @@ def parse_disclosure(text: str):
                 used.add(i)
                 role = split_role(h)[1]
                 break
+        # 표 머리글('제재내용 조치일')이 회사명 앞에 붙어 읽힌 경우를 걷어낸다
+        disp = re.sub(r"^(?:(?:제재\s*조치\s*내용|제재\s*내용|조치\s*일|조치\s*내용)\s*)+", "", disp).strip() or disp
         nm, r2 = split_role(disp)
         role = role or r2
         actions, fine, limit, kinds = [], None, None, []
