@@ -660,8 +660,16 @@ async function run() {
 
   // 후보 선별: 키워드로 금융 관련이 확인됐거나, 금융 게시판 글이면서 점수가 높은 것만
   let list = cand.filter((c) => !c.priorOnly || c.pop || c.score >= 30);
+  if (process.env.COMMUNITY_DEBUG) for (const c of cand.filter((x) => x.src.startsWith("clien")).sort((a, b) => b.score - a.score).slice(0, 12)) console.log("CL", c.score, c.src, c.priorOnly ? "P" : "K", c.views, c.comments, c.ageH.toFixed(1), c.title.slice(0, 30));
   if (process.env.COMMUNITY_DEBUG) for (const c of cand.sort((a, b) => b.score - a.score).slice(0, 60)) console.log(c.score, c.src, c.priorOnly ? "P" : "K", c.pop ? "pop" : "", c.views, c.comments, c.title.slice(0, 40));
   list = list.filter((c) => c.ageH <= 48 && (c.score >= 12 || !c.priorOnly)); // 키워드가 맞은 글은 점수가 낮아도 남긴다(보배드림처럼 일반 게시판이 비지 않게)
+  // 최신 글만 받는 느린 게시판(클리앙 등)은 시간 감쇠로 점수가 0이 되어 칸이 비므로, 출처마다 최근 72시간 글 중 점수·최신순 상위 5건은 남긴다
+  for (const src of SOURCES.filter((x) => x.latestOnly)) {
+    const have = new Set(list.filter((c) => c.src === src.key).map((c) => c.id));
+    if (have.size >= 5) continue;
+    const extra = cand.filter((c) => c.src === src.key && !have.has(c.id) && c.ageH <= 72).sort((a, b) => b.score - a.score || a.ageH - b.ageH).slice(0, 5 - have.size);
+    list.push(...extra);
+  }
 
   // 같은 이슈 묶기: 제목이 거의 같거나(바이그램 70%↑), 의미 있는 단어를 2개 이상 공유하고 단어 집합이 40% 이상 겹치면 한 이슈로 본다.
   const key = (t) => t.toLowerCase().replace(/[^0-9a-z가-힣]/g, "");
