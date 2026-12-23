@@ -83,6 +83,11 @@ async function yahooQuote(sym) {
   const price = meta.regularMarketPrice;
   if (!(price > 0)) throw new Error("유효한 가격 없음");
   let previous = sym.startsWith("^") || sym.endsWith("=X") ? NaN : meta.previousClose ?? NaN;
+  // 지수는 야후의 정규장 등락(fulldayChange)으로 전일 종가를 구한다. 일봉에 직전 거래일 종가가 비어(null) 오면 일봉 탐색이 그 전전 종가를 잡는다.
+  if (!Number.isFinite(previous) && sym.startsWith("^") && Number.isFinite(meta.fulldayChange) && meta.fulldayPrice === price) {
+    const p = price - meta.fulldayChange;
+    if (p > 0) previous = p;
+  }
   if (!Number.isFinite(previous)) {
     // 지수·환율은 일봉에서 전일 종가를 찾는다(5일 전 기준이 되지 않도록).
     const tz = meta.exchangeTimezoneName || "America/New_York";
