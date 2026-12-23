@@ -582,6 +582,11 @@ class MarketClient(private val context: Context) {
         val marketTime = meta.optLong("regularMarketTime", 0)
         // 지수·환율은 일별 봉에서 전일 종가를 구해 '오늘' 변동이 5일 전 기준이 되지 않게 한다.
         var previous = if (symbol.startsWith("^") || symbol.endsWith("=X")) Double.NaN else meta.optDouble("previousClose", Double.NaN)
+        // 지수는 야후의 정규장 등락(fulldayChange)으로 전일 종가를 구한다(일봉의 직전 거래일 종가가 비어 오는 경우 대비).
+        if (!previous.isFinite() && symbol.startsWith("^") && meta.has("fulldayChange") && meta.optDouble("fulldayPrice", Double.NaN) == price) {
+            val p = price - meta.optDouble("fulldayChange", Double.NaN)
+            if (p.isFinite() && p > 0) previous = p
+        }
         if (!previous.isFinite()) {
             val zone = ZoneId.of(meta.optString("exchangeTimezoneName", "America/New_York"))
             // 선물은 미국 동부 18:00(한국 08:00)에 새 거래일이 시작하므로 그 기준으로 "전 거래일"을 가린다.
